@@ -38,3 +38,12 @@ footer { display:none !important; }
 button.primary, .gradio-container label.selected { background: #087769 !important; color: white !important; }
 .gradio-container button[role=tab][aria-selected=true] { color: #087769 !important; border-color: #087769 !important; }
 .dark .gradio-container button[role=tab][aria-selected=true] { color: #99f6e4 !important; }
+
+/* Show observable SenseVoice labels rather than misleading emotion percentages. */
+.speech-evidence { background: #f3f9fd; border-color: #cbddeb; }
+.speech-title { font-size: 19px; font-weight: 700; margin: 7px 0 10px; }
+.speech-chips { display: flex; flex-wrap: wrap; gap: 8px; margin: 10px 0 14px; }
+.speech-chip { padding: 5px 10px; border: 1px solid #b5d4e4; border-radius: 20px; background: #e3f1fa; font-size: 13px; font-weight: 600; }
+.speech-evidence .small { margin-top: 8px; }
+.dark .speech-evidence { color: #e1efff; background: #1c303e; border-color: #425b6a; }
+.dark .speech-chip { color: #e1efff; background: #2b4c60; border-color: #52748a; }
