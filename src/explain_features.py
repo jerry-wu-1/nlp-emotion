@@ -2,7 +2,7 @@
 from __future__ import annotations
 
 import re
-from pathlib import Path
+from .asr_sensevoice import SAMPLE_RATE, AudioSource
 
 EMOTION_WORDS = (
     "開心", "快樂", "幸福", "感動", "興奮", "喜歡", "太棒了", "棒", "很好", "美味",
@@ -118,7 +118,7 @@ def acoustic_features(samples, transcript: str, sample_rate: int = 16000) -> dic
     }
 
 
-def extract_acoustic_features(audio_path: str, transcript: str) -> dict:
+def extract_acoustic_features(audio_path: str | AudioSource, transcript: str) -> dict:
     """重用專案 FFmpeg 解碼規則，獨立於語音模型推論。"""
-    from .asr_sensevoice import SAMPLE_RATE, convert_audio
-    return acoustic_features(convert_audio(Path(audio_path)), transcript, SAMPLE_RATE)
+    source = AudioSource.from_input(audio_path)
+    return acoustic_features(source.samples, transcript, SAMPLE_RATE)

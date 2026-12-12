@@ -10,7 +10,7 @@ import time
 import wave
 from pathlib import Path
 
-from .asr_sensevoice import SAMPLE_RATE, convert_audio
+from .asr_sensevoice import SAMPLE_RATE, AudioSource
 
 _LOG = logging.getLogger(__name__)
 _LOCK = threading.RLock()
@@ -118,13 +118,13 @@ def empty_result(*, disabled: bool = False) -> dict:
     }
 
 
-def predict(audio_path: str) -> dict:
+def predict(audio_path: str | AudioSource) -> dict:
     """同一份音訊另做情緒分類；出錯只影響附加功能，不影響原本判讀。"""
     result = empty_result()
     started = time.perf_counter()
     stage = "解碼音訊"
     try:
-        samples = convert_audio(Path(audio_path))
+        samples = AudioSource.from_input(audio_path).samples
         seconds = len(samples) / SAMPLE_RATE
         result["duration_sec"] = round(min(seconds, MAX_ANALYZE_SECONDS), 2)
         result["truncated"] = seconds > MAX_ANALYZE_SECONDS

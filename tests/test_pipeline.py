@@ -7,7 +7,7 @@ from src.pipeline import analyze, analyze_text
 
 
 class PipelineTest(unittest.TestCase):
-    @patch.dict(os.environ, MOCK_ASR="1", MOCK_TEXT="1", MOCK_FUSION="0")
+    @patch.dict(os.environ, MOCK_ASR="1", MOCK_TEXT="1", MOCK_FUSION="0", EMOTION2VEC_ENABLED="1")
     def test_rules_and_contracts(self):
         for sample, rule in zip(("happy", "sad", "flat", "sarcasm", "bitter", "silence"),
                                 ("R1", "R1", "R2", "R3", "R4", "R0")):
@@ -20,6 +20,7 @@ class PipelineTest(unittest.TestCase):
                                  ("text_sentiment", c.TextSentiment), ("fusion", c.FusionResult)]:
                     self.assertEqual(result[key].keys(), fmt.__required_keys__)
                 self.assertTrue(all(v >= 0 for v in result["timing_ms"].values()))
+                self.assertEqual(result["timing_ms"]["emotion2vec"], 0)
 
     @patch.dict(os.environ, MOCK_ASR="0", MOCK_TEXT="0", MOCK_FUSION="0")
     def test_missing_audio_skips_model(self):
@@ -53,6 +54,44 @@ class PipelineTest(unittest.TestCase):
         self.assertEqual(output["fusion"]["rule_id"], "R1")
         self.assertEqual(output["emotion2vec"]["agreement"], "disagree")
         self.assertEqual(output["fusion_dual"]["rule_id"], "R0")
+
+    @patch.dict(os.environ, MOCK_ASR="0", MOCK_TEXT="1", MOCK_FUSION="0")
+    def test_emotion2vec_time_is_separate_from_rule_evaluation(self):
+        from src.fusion import fuse
+
+        # 假時鐘只在受測的步驟前進，不依賴系統速度或讀取時鐘的次數。
+        def timed_fuse(asr, sentiment):
+            nonlocal elapsed_ms
+            elapsed_ms += 2
+            return fuse(asr, sentiment)
+
+        def predict(*args, **kwargs):
+            nonlocal elapsed_ms
+            elapsed_ms += 850
+            if failed:
+                raise RuntimeError("offline test")
+            return {"label": "SAD", "error": None}
+
+        for enabled, mode, failed, fusion_ms in (
+            ("0", "compare", False, 2),
+            ("1", "compare", False, 2),
+            ("1", "consensus", False, 4),
+            ("1", "compare", True, 2),
+        ):
+            elapsed_ms = 0
+            with self.subTest(enabled=enabled, mode=mode, failed=failed), \
+                 patch.dict(os.environ, EMOTION2VEC_ENABLED=enabled, EMOTION2VEC_FUSION=mode), \
+                 patch("src.asr_sensevoice.transcribe", return_value=c.MOCK_ASR["happy"]), \
+                 patch("src.emotion2vec_plus.predict", side_effect=predict), \
+                 patch("src.fusion.fuse", side_effect=timed_fuse), \
+                 patch("src.pipeline.time.perf_counter", side_effect=lambda: elapsed_ms / 1000), \
+                 patch("src.pipeline.log"):
+                result = analyze("voice.wav")
+                timing = result["timing_ms"]
+                self.assertEqual(timing["emotion2vec"], 850 if enabled == "1" else 0)
+                self.assertEqual(timing["fusion"], fusion_ms)
+                self.assertEqual(timing["total"], timing["emotion2vec"] + fusion_ms)
+                self.assertEqual(result["fusion"]["rule_id"], "R1")
 
     def test_empty_and_silence(self):
         pre, scores = analyze_text("   ", mock=True)

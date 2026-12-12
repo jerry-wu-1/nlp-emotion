@@ -7,9 +7,10 @@ import os
 from html import escape
 from pathlib import Path
 
-from src.asr_sensevoice import TAG
+from src.asr_sensevoice import TAG, AudioSource
 from src.contracts import SPEECH_EMOTIONS
 from src.explain_features import text_clues, extract_acoustic_features
+from src.evaluation_ui import render_evaluation
 from src.pipeline import analyze, analyze_text, modes
 
 ROOT = Path(__file__).resolve().parent
@@ -181,6 +182,8 @@ def render_emotion2vec_evidence(payload):
             for row in rows if row["label"] != "UNKNOWN"]
     status = {"agree": "與 SenseVoice 方向一致", "disagree": "與 SenseVoice 方向不同"}.get(
         ev.get("agreement"), "無法比較語音方向")
+    if ev.get("simulated"):
+        status = "模擬分數 · " + status
     suffix = '<span class="caption">僅前 30 秒</span>' if ev.get("truncated") else ''
     more = ('<details><summary>其餘情緒分數</summary>' + "".join(bars[3:]) + '</details>'
             if len(bars) > 3 else "")
@@ -191,9 +194,31 @@ def render_emotion2vec_evidence(payload):
     )
 
 
-def render_dashboard(path):
+def fusion_summary(payload):
+    """記下已套用的設定，避免更動滑桿時重新標示舊的結果。"""
+    weighted = payload.get("weighted")
+    if not weighted:
+        return ("啟動設定" if "fusion_dual" in payload else "原始模式"), "", "", ""
+    weight = round(100 * weighted["sense_weight"])
+    if weighted["fallback"]:
+        reason = weighted["fallback"]
+        return "加權未套用", "", "", f'<div class="mix-scores">{esc(reason)}沿用原始判讀。</div>'
+    values = " · ".join(f'{label} {weighted["scores"][key]:.1%}' for key, label in NAMES.items())
+    detail = (
+        '<details class="mix-scores">'
+        f'<summary>語音加權分數 <span>{values}</span></summary>'
+        '<div>SenseVoice 的標籤只投給一個方向。emotion2vec+ 的已知分數按方向加總並正規化。'
+        '兩者依權重相加後取最高分，再套用文字判讀規則。加權分數不代表判讀正確率。</div>'
+        '</details>'
+    )
+    return "加權融合", str(weight), values, detail
+
+
+def render_dashboard(path, strategy=None, sense_percent=40):
     """同一次推論產生上方判讀與下方全寬圖表。"""
-    payload = analyze(path)
+    source = path if modes()["asr"] == "mock" else AudioSource(path)
+    payload = (analyze(source) if strategy is None else
+               analyze(source, strategy=strategy, sense_weight=sense_percent / 100))
     a, b, pre, t = (payload[k] for k in ("asr", "text_sentiment", "text_pre", "timing_ms"))
     f = payload.get("fusion_dual", payload["fusion"])
     note = a["error"] or f["explanation"]
@@ -208,10 +233,18 @@ def render_dashboard(path):
                      f'<div class="quote">{esc(transcript)}</div></details>')
         else:
             quote = f'<div class="transcript"><span>逐字稿</span><div class="quote">{esc(transcript)}</div></div>'
+    mode, weight, summary, detail = fusion_summary(payload)
+    badge = mode
+    if weight:
+        badge += f" · SenseVoice {weight}% ／ emotion2vec+ {100-int(weight)}%"
     decision = (
-        f'<section class="decision {marker}" aria-live="polite">'
-        f'<h2>融合判讀 <span class="rule">{esc(f["rule_id"])}</span></h2>'
-        f'<div class="verdict">{esc(f["verdict_zh"])}</div><div>{esc(note)}</div>{quote}</section>'
+        f'<section class="decision {marker}" aria-live="polite" '
+        f'data-strategy="{mode}" data-weight="{weight}" data-weighted="{esc(summary)}" '
+        f'data-speech="{NAMES.get(f["speech_polarity"], "—")}" '
+        f'data-text="{NAMES.get(b["label"], "—") if not (pre["is_empty"] or b["error"]) else "—"}">'
+        f'<h2>融合判讀 <span class="rule">{esc(f["rule_id"])}</span>'
+        f'<span class="caption">{badge}</span></h2>'
+        f'<div class="verdict">{esc(f["verdict_zh"])}</div><div>{esc(note)}</div>{detail}{quote}</section>'
     )
     simulated = payload["mode"]["asr"] == "mock"
     voice = render_emotion2vec_evidence(payload)
@@ -228,11 +261,12 @@ def render_dashboard(path):
         + render_speech_evidence(a, simulated=simulated, speech_polarity=payload["fusion"]["speech_polarity"])
         + voice + render_text_evidence(pre, b)
         + '</div><div class="analysis-grid analysis-observations">'
-        + render_extra_evidence(path, a, transcript, simulated=simulated)
+        + render_extra_evidence(source, a, transcript, simulated=simulated)
         + '</div>'
     )
-    timing = (f'共 {t["total"]:,} ms　·　語音 {t["asr"]:,}　文字 {t["text"]:,}　'
-              f'融合與附加模型 {t["fusion"]:,} ms')
+    timing = (f'分析流程共 {t["total"]:,} ms　·　語音辨識（含解碼） {t["asr"]:,} ms　'
+              f'文字 {t["text"]:,} ms　emotion2vec+ {t["emotion2vec"]:,} ms　'
+              f'規則融合 {t["fusion"]:,} ms')
     # 避免傳回伺服器路徑、例外細節或下載資訊。
     meta = {"模式": payload["mode"], "語言": a["language"], "事件": a["events"],
             "音訊長度（秒）": a["duration_sec"], "原始輸出": a["raw_output"],
@@ -241,6 +275,8 @@ def render_dashboard(path):
     if "emotion2vec" in payload:
         meta["第二語音模型"] = payload["emotion2vec"]
         meta["原本的 SenseVoice 融合結果"] = payload["fusion"]
+    if "weighted" in payload:
+        meta["語音加權"] = payload["weighted"]
     return decision, panels, timing, meta
 
 
@@ -280,47 +316,78 @@ def build_app():
     theme = gr.themes.Soft(primary_hue="teal", neutral_hue="slate",
                            font=["Arial", "PingFang TC", "Microsoft JhengHei", "sans-serif"],
                            font_mono=["Consolas", "monospace"])
+    css = [str(ROOT / "src" / filename) for filename in ("style.css", "comparison.css", "experiments.css")]
     with gr.Blocks(title="聲情對照｜雙模態情緒分析", analytics_enabled=False, theme=theme, fill_width=True,
-                   css_paths=[str(ROOT / "src" / "style.css")], delete_cache=(1800, 3600)) as demo:
+                   css_paths=css, delete_cache=(1800, 3600)) as demo:
         gr.HTML(f"""<header class="mast">{icon("speech")}<h1>聲情對照</h1>
         <span class="subtitle">雙模態情緒分析</span><span class="mode">{badge}</span></header>""",
                 padding=False)
         with gr.Tab("語音與文字", elem_id="audio-tab"):
             with gr.Row(elem_classes="workspace"):
                 with gr.Column(scale=5, min_width=0, elem_classes="input-card"):
-                    if settings["asr"] == "mock":
-                        gr.HTML('<h2 class="card-heading">示範情境</h2>', padding=False)
+                    mock_audio = settings["asr"] == "mock"
+                    legacy = not mock_audio and os.getenv("EMOTION2VEC_FUSION", "").lower() == "consensus"
+                    with gr.Row(elem_id="input-heading"):
+                        title = "示範情境" if mock_audio else '錄音或上傳音檔<span class="caption">最長 5 分鐘</span>'
+                        gr.HTML(f'<h2 class="card-heading">{title}</h2>', padding=False)
+                        strategy = gr.Radio([("啟動設定" if legacy else "原始模式", "default"), ("加權融合", "weighted")],
+                                            value="default", show_label=False, container=False,
+                                            min_width=188, elem_id="fusion-mode")
+                    if mock_audio:
                         source = gr.Radio(list(EXAMPLES), value=next(iter(EXAMPLES)), show_label=False,
                                           container=False, elem_id="scenario")
-                        start = gr.Button("查看判讀", variant="primary")
-
-                        def on_click(name):
-                            return render_dashboard(EXAMPLES[name] + ".wav")
                     else:
-                        gr.HTML('<h2 class="card-heading">錄音或上傳音檔<span class="caption">最長 5 分鐘</span></h2>',
-                                padding=False)
                         source = gr.Audio(sources=["upload", "microphone"], type="filepath",
                                           show_label=False, editable=False, elem_id="recording",
                                           waveform_options=gr.WaveformOptions(waveform_color="#528f93"))
-                        start = gr.Button("開始分析", variant="primary")
-                        on_click = render_dashboard
-                        if samples:
-                            with gr.Accordion("示範音檔", open=False):
-                                gr.Examples(examples=samples[:6], inputs=source, label="")
+                    with gr.Row(elem_id="weight-controls"):
+                        weights = gr.HTML("SenseVoice 40% ／ emotion2vec+ 60%", padding=False,
+                                          elem_id="weight-label")
+                        weight = gr.Slider(0, 100, value=40, step=1, label="SenseVoice 權重（%）",
+                                           show_label=False, container=False, min_width=110, elem_id="sense-weight")
+                        weight.input(None, weight, weights, queue=False, api_name=False, show_progress="hidden",
+                                     js="(n) => 'SenseVoice ' + Number(n) + '% ／ emotion2vec+ ' + (100-n) + '%'")
+                        if not mock_audio and os.getenv("EMOTION2VEC_ENABLED") != "1":
+                            gr.HTML("加權需啟用 emotion2vec+，請設 EMOTION2VEC_ENABLED=1 後重啟。",
+                                    padding=False, elem_id="weight-disabled")
+                    start = gr.Button("查看判讀" if mock_audio else "開始分析", variant="primary")
+
+                    def on_click(value, selected="default", percent=40):
+                        path = EXAMPLES[value] + ".wav" if mock_audio else value
+                        return render_dashboard(path, None if selected == "default" else selected, percent)
+
+                    if not mock_audio and samples:
+                        with gr.Accordion("示範音檔", open=False):
+                            gr.Examples(examples=samples[:6], inputs=source, label="")
                 with gr.Column(scale=7, min_width=0, elem_id="decision-panel"):
                     initial = (on_click(next(iter(EXAMPLES)))
                                if settings["asr"] == settings["text"] == "mock" else empty_dashboard())
                     decision = gr.HTML(initial[0], padding=False)
             panels = gr.HTML(initial[1], padding=False, elem_id="analysis-panels")
+            gr.HTML("""
+                <details class="history-log">
+                  <summary>歷史紀錄（<span class="history-count">0</span>）</summary>
+                  <div class="history-tools">
+                    <span>本頁最近 20 筆，重新整理或關閉即清空。</span>
+                    <button type="button" class="history-clear">清除紀錄</button>
+                  </div>
+                  <div class="history-list"></div>
+                </details>""", elem_id="analysis-history", padding=False)
             with gr.Accordion("原始標籤與執行細節", open=False, elem_id="run-details"):
                 timing = gr.Markdown(initial[2])
                 debug = gr.JSON(value=initial[3], show_label=False)
             targets = [decision, panels, timing, debug]
-            start.click(on_click, inputs=source, outputs=targets, api_name=False)
+            # 只在使用者要求的分析完成時更新頁面，預覽和清除音檔都不寫入紀錄。
+            triggers = [start.click]
             if settings["asr"] == "mock":
-                source.change(on_click, inputs=source, outputs=targets, api_name=False)
+                triggers.append(source.input)
             else:
                 source.change(empty_dashboard, outputs=targets, api_name=False, show_progress="hidden", queue=False)
+            remember = (ROOT / "src" / "history.js").read_text(encoding="utf-8")
+            event = gr.on(triggers=triggers, fn=on_click, inputs=[source, strategy, weight],
+                          outputs=targets, api_name=False)
+            event.success(fn=None, inputs=[timing, debug], outputs=[], js=remember, queue=False,
+                          show_progress="hidden", api_name=False)
         with gr.Tab("文字分類實驗", elem_id="text-tab"):
             with gr.Row(elem_classes="workspace"):
                 with gr.Column(scale=5, min_width=0, elem_classes="input-card"):
@@ -333,6 +400,14 @@ def build_app():
                 sentence.input(lambda: "", outputs=text_out, api_name=False, show_progress="hidden")
                 run_text.click(render_text, inputs=sentence, outputs=text_out, api_name=False)
                 sentence.submit(render_text, inputs=sentence, outputs=text_out, api_name=False)
+        with gr.Tab("自動評測", elem_id="eval-tab") as evaluations:
+            with gr.Row(elem_id="eval-heading"):
+                gr.HTML('<h2 class="card-heading">評測結果<span class="caption">切換至本頁時自動更新</span></h2>',
+                        padding=False)
+                refresh = gr.Button("重新讀取", scale=0, min_width=100)
+            report = gr.HTML(padding=False, elem_id="eval-report")
+            gr.on(triggers=[evaluations.select, refresh.click], fn=lambda: render_evaluation(ROOT),
+                  outputs=report, api_name=False, show_progress="minimal")
         gr.HTML('<div class="foot">僅供課堂研究，請使用已取得同意的錄音。</div>', padding=False)
     return demo.queue(default_concurrency_limit=1, max_size=12)
 

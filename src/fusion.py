@@ -1,6 +1,8 @@
 """文字與語氣的規則式融合。confidence 僅表示文字分類器的最高分。"""
 
-from .contracts import ASRResult, FusionResult, TextSentiment
+from math import isclose
+
+from .contracts import ASRResult, FusionResult, TextSentiment, WeightedResult
 
 TEXT_CONF_MIN = 0.60
 SPEECH_POLARITY = {
@@ -21,6 +23,67 @@ def fuse(asr: ASRResult, text_sent: TextSentiment) -> FusionResult:
 
 
 def fuse_at_threshold(asr: ASRResult, text_sent: TextSentiment, threshold: float) -> FusionResult:
+    return _apply_rules(asr, text_sent, threshold, _speech_polarity(asr))
+
+
+def _speech_polarity(asr):
+    tag = asr.get("speech_emotion", "") if isinstance(asr, dict) else ""
+    return SPEECH_POLARITY.get(str(tag).upper(), "unknown")
+
+
+def validate_weight(sense_weight):
+    if (isinstance(sense_weight, bool) or not isinstance(sense_weight, (int, float))
+            or not 0 <= sense_weight <= 1):
+        raise ValueError("SenseVoice 權重須為 0 至 1 的有限數值。")
+
+
+def weighted_fusion(asr: ASRResult, text_sent: TextSentiment, ev: dict | None,
+                    sense_weight: float = 0.4) -> tuple[FusionResult, WeightedResult]:
+    """只合併語音方向。文字的分數、信心門檻與判讀規則沿用原始流程。"""
+    validate_weight(sense_weight)
+    info: WeightedResult = {"sense_weight": sense_weight, "scores": {}, "polarity": "unknown", "fallback": ""}
+
+    def fallback(reason):
+        info["fallback"] = reason
+        return fuse(asr, text_sent), info
+
+    sense = _speech_polarity(asr)
+    if (not asr or asr.get("error") or asr.get("language") == "nospeech"
+            or not str(asr.get("text") or "").strip() or sense == "unknown"):
+        return fallback("缺少有效的 SenseVoice 語音結果。")
+    if not isinstance(ev, dict) or ev.get("error") or ev.get("enabled") is False:
+        return fallback("未取得可用的 emotion2vec+ 結果。")
+
+    # UNKNOWN 不計入分母，避免其占比改變兩個模型的實際權重。
+    known = dict.fromkeys(ZH, 0.0)
+    try:
+        for row in ev["scores"]:
+            direction = SPEECH_POLARITY.get(str(row["label"]).upper())
+            if direction:
+                value = float(row["score"])
+                if not 0 <= value <= 1:
+                    raise ValueError
+                known[direction] += value
+    except (KeyError, TypeError, ValueError, OverflowError):
+        return fallback("emotion2vec+ 分數無效。")
+    total = sum(known.values())
+    if not total:
+        return fallback("emotion2vec+ 沒有可用的已知情緒分數。")
+
+    scores = {key: sense_weight * (key == sense) + (1 - sense_weight) * (value / total)
+              for key, value in known.items()}
+    highest = max(scores.values())
+    winners = [key for key, value in scores.items() if isclose(value, highest, rel_tol=0, abs_tol=1e-12)]
+    info["scores"] = scores
+    if len(winners) == 1:
+        info["polarity"] = winners[0]
+    decision = _apply_rules(asr, text_sent, TEXT_CONF_MIN, info["polarity"])
+    if decision["sub_type"] == "UNKNOWN_EMOTION":
+        decision.update(sub_type="WEIGHTED_TIE", explanation="加權語音方向並列最高，無法判讀。")
+    return decision, info
+
+
+def _apply_rules(asr, text_sent, threshold, speech_polarity) -> FusionResult:
     speech, text, score = "unknown", "unknown", 0.0
 
     def result(rule, verdict, caption, subtype, why):
@@ -37,7 +100,7 @@ def fuse_at_threshold(asr: ASRResult, text_sent: TextSentiment, threshold: float
         return unavailable("ASR_ERROR", "語音辨識未完成，請檢查音檔與模型。")
     if asr.get("language") == "nospeech" or not str(asr.get("text") or "").strip():
         return unavailable("NO_SPEECH", "沒有可分析的逐字稿，請重新錄音。")
-    speech = SPEECH_POLARITY.get(str(asr.get("speech_emotion", "")).upper(), "unknown")
+    speech = speech_polarity
     if not isinstance(text_sent, dict) or text_sent.get("error"):
         return unavailable("TEXT_ERROR", "文字模型未完成分類，無法比較兩種情緒。")
     label = str(text_sent.get("label", "")).lower()

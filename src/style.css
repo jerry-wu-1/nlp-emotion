@@ -237,3 +237,53 @@ details[open] .bar { color: var(--ink); font-size: 16px; }
   .tabs button[role=tab] { padding-inline: 10px; }
   .evidence-row span { max-width: 49%; }
 }
+
+/* Page-local history. Only the currently expanded entries render a full dashboard. */
+#analysis-history:has(.history-list:empty) { display: none; }
+.history-log {
+  background: var(--card);
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  padding: 0 14px;
+}
+.history-log > summary { width: 100%; padding-block: 10px; font-size: 15px; }
+.history-tools, .history-summary {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding-block: 8px;
+  font-size: 15px;
+}
+.history-tools { justify-content: space-between; color: var(--muted); }
+.history-clear {
+  flex: none;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  padding: 6px 12px;
+  color: var(--teal);
+  font-weight: 600;
+}
+.history-clear:hover, .history-summary:hover { background: var(--track); text-decoration: none; }
+.history-summary {
+  display: grid;
+  width: 100%;
+  grid-template-columns: 1em 5em minmax(0, 1fr) 7em 7em minmax(12em, 29%);
+  border-top: 1px solid var(--line);
+  font-weight: 500;
+}
+.history-summary::before { content: "▸"; color: var(--teal); }
+.history-item[open] > summary::before { content: "▾"; }
+.history-time { font-variant-numeric: tabular-nums; color: var(--muted); }
+.history-quote { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.history-verdict { color: var(--ink); }
+.history-snapshot { padding-bottom: 12px; }
+.history-snapshot .decision { background: var(--track); margin-bottom: var(--gap); }
+.history-timing { margin-block: 8px; font-size: 15px; color: var(--muted); }
+.history-meta pre { max-height: 16rem; overflow: auto; white-space: pre-wrap; overflow-wrap: anywhere; }
+@media (max-width: 860px) {
+  .history-summary { grid-template-columns: 1em 5em 1fr 1fr; gap: 4px 6px; }
+  .history-quote, .history-verdict { grid-column: 2 / -1; }
+  .history-direction { grid-row: 1; }
+  .history-direction:nth-of-type(2) { grid-column: 3; }
+  .history-direction:nth-of-type(3) { grid-column: 4; }
+}

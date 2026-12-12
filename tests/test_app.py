@@ -1,7 +1,13 @@
 """不需安裝 Gradio 或模型就可以測試顯示內容。"""
+import importlib.util
 import os
-from unittest import TestCase
+from pathlib import Path
+import shutil
+import subprocess
+import tempfile
+from unittest import TestCase, skipUnless
 from unittest.mock import patch
+import wave
 
 from app import (main, render_audio, render_dashboard, render_emotion2vec_evidence,
                  render_extra_evidence, render_speech_evidence, render_text)
@@ -42,6 +48,28 @@ class DisplayTests(TestCase):
         self.assertNotIn("demo/", str(debug))
         self.assertEqual(debug["模式"]["asr"], "mock")
 
+
+    def test_weighted_dashboard_preserves_original_scores(self):
+        for value, rule in ((0, "R1"), (40, "R1"), (100, "R3")):
+            decision, cards, _, debug = render_dashboard("sarcasm.wav", "weighted", value)
+            self.assertIn(f'data-weight="{value}"', decision)
+            self.assertIn('data-strategy="加權融合"', decision)
+            self.assertIn(f'emotion2vec+ {100-value}%', decision)
+            self.assertEqual(debug["融合規則"]["rule_id"], rule)
+            self.assertEqual(debug["原本的 SenseVoice 融合結果"]["rule_id"], "R3")
+            self.assertIn("模擬分數", cards)
+            self.assertIn("語音方向：負面", cards)
+            self.assertEqual(debug["語音加權"]["sense_weight"], value / 100)
+        original, _, _, raw = render_dashboard("sarcasm.wav", "compare")
+        self.assertNotIn("語音加權", raw)
+        self.assertIn('data-strategy="原始模式"', original)
+
+    def test_no_speech_does_not_report_applied_weights(self):
+        decision, _, _, meta = render_dashboard("silence.wav", "weighted", 30)
+        self.assertIn('data-strategy="加權未套用"', decision)
+        self.assertIn('data-weight=""', decision)
+        self.assertIn("沿用原始判讀", decision)
+        self.assertEqual(meta["融合規則"]["rule_id"], "R0")
 
     def test_speech_evidence_matches_actual_tags(self):
         asr = {
@@ -138,6 +166,15 @@ class DisplayTests(TestCase):
         self.assertEqual(positions, sorted(positions))
         self.assertNotIn("%", panels[positions[1]:positions[2]])
 
+    def test_dashboard_displays_separate_inference_and_fusion_times(self):
+        payload = analyze("happy.wav")
+        payload["timing_ms"].update(asr=91, text=8, emotion2vec=850, fusion=2, total=951)
+        with patch("app.analyze", return_value=payload):
+            _, _, timing, meta = render_dashboard("happy.wav")
+        self.assertIn("emotion2vec+ 850 ms", timing)
+        self.assertIn("規則融合 2 ms", timing)
+        self.assertEqual(meta["分段耗時（ms）"], payload["timing_ms"])
+
     def test_dashboard_dual_verdict_preserves_model_scores(self):
         payload = analyze("sarcasm.wav")
         payload["fusion_dual"] = fuse({**payload["asr"], "speech_emotion": "UNKNOWN"},
@@ -175,3 +212,37 @@ class DisplayTests(TestCase):
             decision, panels, _, _ = render_dashboard("happy.wav")
         self.assertIn("&lt;b&gt;末尾&lt;/b&gt;", decision)
         self.assertNotIn("<b>末尾</b>", decision + panels)
+
+
+@skipUnless(shutil.which("ffmpeg") and importlib.util.find_spec("numpy"), "需 FFmpeg 和 NumPy")
+class DashboardAudioTests(TestCase):
+    @patch.dict(os.environ, MOCK_ASR="0", MOCK_TEXT="1", MOCK_FUSION="0", EMOTION2VEC_FUSION="compare")
+    @patch("src.emotion2vec_plus.get_model")
+    @patch("src.asr_sensevoice.get_model")
+    def test_one_decode_per_request(self, sensevoice, emotion2vec):
+        def transcribe(**kwargs):
+            # 即使語音模型原地修改輸入，其他分析仍須讀到原始波形。
+            kwargs["input"].fill(0)
+            return [{"text": "<|zh|><|HAPPY|><|Speech|>好開心！"}]
+
+        sensevoice.return_value.generate.side_effect = transcribe
+        emotion2vec.return_value.generate.return_value = [{"labels": ["happy"], "scores": [1.0]}]
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder) / "sample.wav"
+            # 重用路徑但改變音量，驗證快取不跨請求。0.4 秒可略過音高模型。
+            for enabled, amplitude, level in ((1, 16384, "-6.0"), (1, 8192, "-12.0"), (0, 4096, "-18.1")):
+                with self.subTest(enabled=enabled, amplitude=amplitude):
+                    os.environ["EMOTION2VEC_ENABLED"] = str(enabled)
+                    with wave.open(str(path), "wb") as out:
+                        out.setparams((1, 2, 16000, 0, "NONE", ""))
+                        out.writeframes(amplitude.to_bytes(2, "little") * 6400)
+                    with patch("src.asr_sensevoice.subprocess.run", wraps=subprocess.run) as run:
+                        decision, panels, _, meta = render_dashboard(str(path))
+                    calls = [c for c in run.call_args_list if Path(c.args[0][0]).stem == "ffmpeg"]
+                    self.assertEqual(len(calls), 1)
+                    self.assertIn("好開心", decision)
+                    self.assertNotIn(str(path), str(meta))
+                    self.assertIn(f"{level} dBFS", panels)
+                    self.assertEqual("第二語音模型" in meta, bool(enabled))
+                    if enabled:
+                        self.assertEqual(meta["第二語音模型"]["label"], "HAPPY")

@@ -45,7 +45,20 @@ class FusionResult(TypedDict):
     explanation: str
 
 
-class PipelineResult(TypedDict):
+class WeightedResult(TypedDict):
+    sense_weight: float
+    scores: dict[str, float]
+    polarity: str
+    fallback: str
+
+
+class _OptionalResults(TypedDict, total=False):
+    emotion2vec: dict
+    fusion_dual: FusionResult
+    weighted: WeightedResult
+
+
+class PipelineResult(_OptionalResults):
     asr: ASRResult
     text_pre: TextPre
     text_sentiment: TextSentiment

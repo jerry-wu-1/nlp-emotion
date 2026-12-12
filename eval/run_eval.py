@@ -22,12 +22,12 @@ def load_cases(path):
     seen = set()
     for i, case in enumerate(cases, 2):
         name = case.get("filename")
-        if (not name or name in seen or Path(name).name != name
+        if (not name or not name.strip() or name.strip().casefold() in seen or Path(name).name != name
                 or case.get("expected_text") not in POLARITIES
                 or case.get("expected_speech") not in POLARITIES
                 or case.get("expected_verdict") not in VERDICTS):
             raise ValueError(f"清單第 {i} 行的檔名重複、格式有誤或標籤未定義。")
-        seen.add(name)
+        seen.add(name.strip().casefold())
     return cases
 
 
@@ -50,18 +50,36 @@ def predict_case(case, output, alternate):
     a, b, c = output["asr"], output["text_sentiment"], output["fusion"]
     if any(output["mode"].get(k) != "real" for k in ("asr", "text", "fusion")):
         raise ValueError("正式評測禁止使用模擬資料，請關閉 MOCK_ASR、MOCK_TEXT、MOCK_FUSION。")
-    error = a.get("error") or b.get("error")
-    if error or c["sub_type"] == "INVALID_SCORES":
-        raise ValueError(f"{case['filename']} 推論失敗，請先排除錯誤。{error or c['explanation']}")
+    invalid = {"INVALID_SCORES", "FUSION_ERROR", "ASR_ERROR", "TEXT_ERROR"}
+    if a.get("error") or b.get("error") or c["sub_type"] in invalid:
+        raise ValueError("模型或融合規則執行失敗，請先排除錯誤。")
     other = fuse_at_threshold(a, b, alternate)
+    if other["sub_type"] in invalid:
+        raise ValueError("替代門檻判讀失敗。")
+    extra = {}
+    if "weighted" in output:
+        dual, weighted = output.get("fusion_dual"), output["weighted"]
+        if not dual or dual["sub_type"] in invalid or not weighted:
+            raise ValueError("加權判讀失敗。")
+        extra = {
+            "weighted_verdict": dual["verdict"], "weighted_rule": dual["rule_id"],
+            "sense_weight": weighted["sense_weight"],
+            "weighted_fallback": int(bool(weighted["fallback"])),
+            "emotion2vec_truncated": int(bool(output.get("emotion2vec", {}).get("truncated"))),
+        }
+    # 若清單沿用舊版 predictions.csv，不能把上次的加權欄位當成本次結果。
+    previous = {"weighted_verdict", "weighted_rule", "weighted_fallback",
+                "sense_weight", "emotion2vec_truncated"}
+    clean_case = {k: v for k, v in case.items() if k not in previous}
     return {
-        **case, "transcript": a["text"], "speech_emotion": a["speech_emotion"],
+        **clean_case, "transcript": a["text"], "speech_emotion": a["speech_emotion"],
         "text_model": b["model_name"], "speech": c["speech_polarity"],
         "text": b["label"] if a["text"].strip() else "unknown",  # 使用原始分類
         **{f"score_{label}": b["scores"].get(label) for label in ("positive", "neutral", "negative")},
         "text_after_threshold": c["text_polarity"], "confidence": c["confidence"],
         "verdict": c["verdict"], "rule": c["rule_id"], "explanation": c["explanation"],
         "alt_verdict": other["verdict"], "alt_rule": other["rule_id"],
+        "threshold": TEXT_CONF_MIN, "alt_threshold": alternate, **extra,
     }
 
 
@@ -74,13 +92,16 @@ def save_results(rows, out, alternate):
     frame = pd.DataFrame(rows)
     metrics = []
     mismatches = frame.verdict != frame.expected_verdict
-    for pred in ("speech", "text", "verdict", "alt_verdict"):
-        exp = frame["expected_" + pred.removeprefix("alt_")]
+    thresholds = {"verdict": TEXT_CONF_MIN, "alt_verdict": alternate}
+    if "weighted_verdict" in frame:
+        thresholds["weighted_verdict"] = TEXT_CONF_MIN
+    for pred in ("speech", "text", *thresholds):
+        exp = frame["expected_verdict"] if pred in thresholds else frame["expected_" + pred]
         valid = exp != "unknown"  # 靜音不列入語氣和文字的三分類分母
         correct = frame[pred] == exp
         n = int(valid.sum())
         hits = int((valid & correct).sum())
-        threshold = {"verdict": TEXT_CONF_MIN, "alt_verdict": alternate}.get(pred)
+        threshold = thresholds.get(pred)
         metrics.append(dict(metric=pred, threshold=threshold, correct=hits,
                             total=n, accuracy=hits / n if n else None))
         mismatches |= valid & ~correct
@@ -92,15 +113,18 @@ def save_results(rows, out, alternate):
     write(frame[mismatches], "errors.csv")
     write(pd.DataFrame(metrics), "metrics.csv")
     print(pd.DataFrame(metrics).to_string(index=False))
-    fig = Figure(figsize=(12, 6), layout="constrained")
-    axes = fig.subplots(1, 2)
-    for ax, column, threshold in zip(axes, ["verdict", "alt_verdict"], [TEXT_CONF_MIN, alternate]):
+    fig = Figure(figsize=(6 * len(thresholds), 6), layout="constrained")
+    axes = fig.subplots(1, len(thresholds))
+    for ax, (column, threshold) in zip(axes, thresholds.items()):
         cm = confusion_matrix(frame.expected_verdict, frame[column], labels=VERDICTS)
         matrix = pd.DataFrame(cm, index=VERDICTS, columns=VERDICTS)
         write(matrix.rename_axis("expected/predicted"), f"confusion_{column}.csv", index=True)
         ConfusionMatrixDisplay(cm, display_labels=VERDICTS).plot(
             ax=ax, cmap="Blues", colorbar=False, values_format="d", xticks_rotation=30)
-        ax.set_title(f"Text threshold = {threshold:g}")
+        title = f"Text threshold = {threshold:g}"
+        if column == "weighted_verdict":
+            title += f' · SenseVoice {100*frame["sense_weight"].iloc[0]:g}%'
+        ax.set_title(title)
     fig.savefig(out / "confusion.png", dpi=160)
     print(f"評測結果已寫入 {out}")
 
@@ -112,6 +136,8 @@ def main():
     parser.add_argument("--audio-dir", type=Path, default=ROOT / "data/eval_audio")
     parser.add_argument("--output", type=Path, default=ROOT / "eval/results")
     parser.add_argument("--compare", type=float, default=.7, help="比較用文字信心門檻")
+    parser.add_argument("--sense-weight", type=float, default=.4,
+                        help="啟用 emotion2vec+ 時，另比較加權語音結果（SenseVoice 權重 0～1）")
     args = parser.parse_args()
     if args.mock or os.getenv("MOCK_ASR") == "1":
         return smoke_test()
@@ -119,6 +145,8 @@ def main():
         parser.error("正式評測需關閉 MOCK_TEXT 和 MOCK_FUSION。只檢查流程可加 --mock。")
     if not 0 <= args.compare <= 1:
         parser.error("--compare 必須介於 0 與 1 之間。")
+    if not 0 <= args.sense_weight <= 1:
+        parser.error("--sense-weight 必須介於 0 與 1 之間。")
     try:
         cases = load_cases(args.cases)
         missing = [r["filename"] for r in cases if not (args.audio_dir / r["filename"]).is_file()]
@@ -127,9 +155,14 @@ def main():
                          "只檢查流程可加 --mock。")
         from src.pipeline import analyze
         rows = []
+        options = {}
+        if os.getenv("EMOTION2VEC_ENABLED") == "1":
+            options = dict(strategy="weighted", sense_weight=args.sense_weight)
         for i, row in enumerate(cases, 1):
             print(f"[{i}/{len(cases)}] {row['filename']}")
-            output = analyze(str(args.audio_dir / row["filename"]))
+            output = analyze(str(args.audio_dir / row["filename"]), **options)
+            if options and not output.get("weighted"):
+                raise ValueError("缺少加權判讀，無法進行同批比較。")
             rows.append(predict_case(row, output, args.compare))
         save_results(rows, args.output, args.compare)
     except (ValueError, OSError) as exc:

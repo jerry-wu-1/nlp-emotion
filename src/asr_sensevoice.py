@@ -8,6 +8,8 @@ import subprocess
 import threading
 import time
 from collections import Counter
+from dataclasses import dataclass
+from functools import cached_property
 from pathlib import Path
 
 from .contracts import ASRResult, SPEECH_EMOTIONS
@@ -84,6 +86,21 @@ def convert_audio(path: Path):
     return samples
 
 
+@dataclass(frozen=True)
+class AudioSource:
+    """一次分析專用。通過路徑檢查後才解碼，不跨請求保存波形。"""
+
+    path: str | Path
+
+    @classmethod
+    def from_input(cls, value: str | Path | AudioSource) -> AudioSource:
+        return value if isinstance(value, cls) else cls(value)
+
+    @cached_property
+    def samples(self):
+        return convert_audio(Path(self.path))
+
+
 def parse_output(raw: str) -> dict:
     """同一個 text 可能含多組語言、情緒和事件標籤。"""
     tags = TAG.findall(raw)
@@ -119,7 +136,7 @@ def merge_results(results) -> dict:
     return parse_output("\n".join(r["text"] for r in results))
 
 
-def transcribe(audio_path: str) -> ASRResult:
+def transcribe(audio_path: str | AudioSource) -> ASRResult:
     """供 pipeline 呼叫。靜音屬正常輸入，解碼或推論失敗才設定 error。"""
     started = time.perf_counter()
     result: ASRResult = {
@@ -128,13 +145,15 @@ def transcribe(audio_path: str) -> ASRResult:
         "latency_ms": 0, "error": None,
     }
     try:
+        source = AudioSource.from_input(audio_path)
+        audio_path = source.path
         if not audio_path or not isinstance(audio_path, (str, Path)):
             raise AudioInputError("請選擇音檔或錄製一段語音。")
         result["audio_path"] = str(audio_path)
         path = Path(audio_path)
         if not path.is_file():
             raise AudioInputError("找不到音檔，請重新選擇。")
-        samples = convert_audio(path)
+        samples = source.samples
         duration = len(samples) / SAMPLE_RATE
         result["duration_sec"] = round(duration, 4)
         if duration < MIN_SECONDS or duration > MAX_SECONDS:
@@ -144,7 +163,8 @@ def transcribe(audio_path: str) -> ASRResult:
         # FunASR 會維護推論參數。共用一個模型時，將多位使用者的請求依序處理。
         with _lock:
             results = get_model().generate(
-                input=samples, cache={}, language="auto", use_itn=True,
+                # 隔離第三方模型可能對輸入的原地修改，保留原始波形給其他分析。
+                input=samples.copy(), cache={}, language="auto", use_itn=True,
                 batch_size_s=60, merge_vad=True, merge_length_s=15,
             )
         result.update(merge_results(results))

@@ -4,6 +4,7 @@ import os
 import time
 
 from . import contracts as c
+from .asr_sensevoice import AudioSource
 
 log = logging.getLogger(__name__)
 
@@ -37,15 +38,37 @@ def analyze_text(text: str, *, mock: bool | None = None) -> tuple[c.TextPre, c.T
         return pre, {**skipped, "error": f"文字模組執行失敗（{type(exc).__name__}）"}
 
 
-def analyze(audio_path: str) -> c.PipelineResult:
+def _demo_emotion2vec(asr):
+    """加權示範專用。稱讚與遲到刻意使兩個語音方向相反，以便觀察權重變化。"""
+    top = "HAPPY" if asr["speech_emotion"] == "ANGRY" else asr["speech_emotion"]
+    labels = [top] + [tag for tag in ("NEUTRAL", "HAPPY", "ANGRY") if tag != top][:2]
+    rows = [{"label": tag, "raw_label": tag, "score": score}
+            for tag, score in zip(labels, (0.80, 0.15, 0.05))]
+    return {"model": "mock", "simulated": True, "label": top, "top_score": rows[0]["score"],
+            "scores": rows, "truncated": False, "duration_sec": asr["duration_sec"],
+            "latency_ms": 0, "error": None}
+
+
+def analyze(audio_path: str | AudioSource, *, strategy: str | None = None,
+            sense_weight: float = 0.4) -> c.PipelineResult:
+    """未指定策略時沿用命令列環境。網頁選擇僅影響當次請求。"""
+    if strategy is None:
+        legacy = os.getenv("EMOTION2VEC_FUSION", "compare").lower()
+        strategy = "consensus" if legacy == "consensus" else "compare"
+    if strategy == "weighted":
+        from .fusion import validate_weight, weighted_fusion
+        validate_weight(sense_weight)
+    elif strategy not in ("compare", "consensus"):
+        raise ValueError("不支援的語音融合策略。")
     start = time.perf_counter()
     mode = modes()
+    source = AudioSource.from_input(audio_path)
     try:
         if mode["asr"] == "mock":
-            transcribe = c.mock_transcribe
+            asr = c.mock_transcribe(source.path)
         else:
             from .asr_sensevoice import transcribe
-        asr = transcribe(audio_path)
+            asr = transcribe(source)
     except Exception as exc:
         log.exception("無法啟動語音模組")
         asr = {**c.MOCK_ASR["silence"], "raw_output": "", "duration_sec": 0.0,
@@ -54,49 +77,66 @@ def analyze(audio_path: str) -> c.PipelineResult:
     text = "" if asr["error"] or asr["language"] == "nospeech" else asr["text"]
     pre, sentiment = analyze_text(text, mock=mode["text"] == "mock")
     t2 = time.perf_counter()
+    # 僅累計實際呼叫時間。第二模型失敗及共識模式再次融合也分別歸帳。
+    elapsed = {"fusion": 0.0, "emotion2vec": 0.0}
+
+    def timed(stage, function, *args):
+        before = time.perf_counter()
+        try:
+            return function(*args)
+        finally:
+            elapsed[stage] += time.perf_counter() - before
+
     try:
         if mode["fusion"] == "mock" and not (asr["error"] or sentiment["error"] or pre["is_empty"]):
             fuse = c.mock_fuse
         else:
             from .fusion import fuse
-        result = fuse(asr, sentiment)
+        result = timed("fusion", fuse, asr, sentiment)
     except Exception:
         log.exception("融合模組執行失敗")
         result = {"speech_polarity": "unknown", "text_polarity": "unknown",
                   "verdict": "UNDETERMINED", "verdict_zh": "無法判讀",
                   "sub_type": "FUSION_ERROR", "confidence": 0.0,
                   "rule_id": "R0", "explanation": "判讀失敗，請檢查融合模組。"}
-    # Optional second speech classifier: never replace the original ASR result.
-    # Compare speech polarity only: score scales of SenseVoice and emotion2vec+ differ.
+    # 第二語音模型只提供補充資料，原始 fusion 保留供比較。
     extra = {}
-    if os.getenv("EMOTION2VEC_ENABLED", "0") == "1" and mode["asr"] == "real" and not asr.get("error") and text:
+    simulate = mode["asr"] == "mock" and strategy == "weighted"
+    enabled = mode["asr"] == "real" and os.getenv("EMOTION2VEC_ENABLED", "0") == "1"
+    if text and (enabled or simulate):
         try:
-            from .emotion2vec_plus import predict
             from .fusion import SPEECH_POLARITY, fuse
-            ev = predict(audio_path)
+            if simulate:
+                ev = _demo_emotion2vec(asr)
+            else:
+                from .emotion2vec_plus import predict
+                ev = dict(timed("emotion2vec", predict, source))
             sv_polarity = SPEECH_POLARITY.get(asr.get("speech_emotion", ""), "unknown")
-            ev_polarity = SPEECH_POLARITY.get(ev["label"], "unknown")
-            if ev["error"]:
-                ev["agreement"] = "unavailable"
-            elif ev_polarity == "unknown" or sv_polarity == "unknown":
+            ev_polarity = SPEECH_POLARITY.get(ev.get("label"), "unknown")
+            if ev.get("error") or ev_polarity == "unknown" or sv_polarity == "unknown":
                 ev["agreement"] = "unavailable"
             elif sv_polarity == ev_polarity:
                 ev["agreement"] = "agree"
             else:
                 ev["agreement"] = "disagree"
-            # Conservative consensus mode: model disagreement => speech unknown => R0.
-            # Off by default so the published experimental baseline stays unchanged.
-            consensus = os.getenv("EMOTION2VEC_FUSION", "compare").lower() == "consensus"
-            if consensus and ev["agreement"] == "disagree":
-                alternate = fuse({**asr, "speech_emotion": "UNKNOWN"}, sentiment)
+            if strategy == "consensus" and ev["agreement"] == "disagree":
+                alternate = timed("fusion", fuse, {**asr, "speech_emotion": "UNKNOWN"}, sentiment)
                 extra["fusion_dual"] = alternate
-            elif consensus and ev["agreement"] == "agree":
+            elif strategy == "consensus" and ev["agreement"] == "agree":
                 extra["fusion_dual"] = result
             extra["emotion2vec"] = ev
         except Exception:
             log.exception("第二語音模型分析失敗，沿用 SenseVoice 結果")
+    if strategy == "weighted":
+        decision, info = timed("fusion", weighted_fusion, asr, sentiment,
+                               extra.get("emotion2vec"), sense_weight)
+        if text and mode["asr"] == "real" and not enabled:
+            info["fallback"] = "emotion2vec+ 未啟用。"
+        extra["weighted"] = info
+        extra["fusion_dual"] = result if info["fallback"] else decision
     end = time.perf_counter()
     timing = {"asr": round((t1-start)*1000), "text": round((t2-t1)*1000),
-              "fusion": round((end-t2)*1000), "total": round((end-start)*1000)}
+              "emotion2vec": round(elapsed["emotion2vec"] * 1000),
+              "fusion": round(elapsed["fusion"] * 1000), "total": round((end-start)*1000)}
     return {"asr": asr, "text_pre": pre, "text_sentiment": sentiment,
             "fusion": result, "timing_ms": timing, "mode": mode, **extra}
