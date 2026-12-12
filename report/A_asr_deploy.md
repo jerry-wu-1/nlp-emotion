@@ -16,6 +16,12 @@
 | events | Speech | 介面顯示事件 |
 | raw_output | 完整原文（含標籤） | 核對解析結果 |
 
+## 網頁語音情緒判讀依據
+
+正式網頁會在最終判讀與文字分數中間顯示「語音模型 · SenseVoiceSmall」資訊卡。它直接讀取原始輸出中的 `<|HAPPY|>`、`<|NEUTRAL|>` 等標籤，列出每種情緒的出現次數，並說明本組採用的「非中立優先、次數最多、同票先出現」彙整規則；若是模擬模式，卡片會另行標示。音訊事件也會列出，但不參與情緒投票。
+
+這些標籤是從音訊模型產生的結果，**不是**依逐字稿字面情緒判斷。FunASR 在此使用的 `generate()` 輸出只有可解析的情緒類別標籤，沒有足以直接顯示的各類情緒信心百分比。標籤次數不是概率，網頁現有的百分比專屬 XLM-RoBERTa 文字模型。要做真正的語音情緒機率圖，需要另外驗證可輸出分數的模型介面和校準方式，不能把某個標籤的票數假裝成「生氣 87%」。
+
 ## CPU 實跑記錄
 
 下列資料來自 Linux x86_64、Python 3.12.16、PyTorch 2.8.0+cpu、FunASR 1.4.29 與 FFmpeg 7.1.6。使用 [SenseVoiceSmall 中文範例](https://huggingface.co/FunAudioLLM/SenseVoiceSmall/blob/3847d57b6bdf2dd8875cb1508d2af43d80a16bf7/example/zh.mp3) 和 [FSMN-VAD](https://huggingface.co/funasr/fsmn-vad/tree/df20e6b30c653645fa4ff125cacfcabd1020a669) 本機權重，設定 `ASR_DEVICE=cpu`、`OMP_NUM_THREADS=2`、`MKL_NUM_THREADS=2`。時間為單次觀察，包含音訊解碼和呼叫模型的時間，未包含檔案下載。
