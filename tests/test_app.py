@@ -3,8 +3,10 @@ import os
 from unittest import TestCase
 from unittest.mock import patch
 
-from app import main, render_audio, render_speech_evidence, render_extra_evidence, render_emotion2vec_evidence, render_text
-from src.pipeline import modes
+from app import (main, render_audio, render_dashboard, render_emotion2vec_evidence,
+                 render_extra_evidence, render_speech_evidence, render_text)
+from src.fusion import fuse
+from src.pipeline import analyze, modes
 
 
 class StartupTests(TestCase):
@@ -124,3 +126,52 @@ class DisplayTests(TestCase):
         html, _, _ = render_audio("silence.wav")
         self.assertIn("無法判讀", html)
         self.assertNotIn("0.0%", html)
+
+    def test_dashboard_runs_once_and_orders_panels(self):
+        with patch("app.analyze", wraps=analyze) as run:
+            decision, panels, _, _ = render_dashboard("sarcasm.wav")
+        run.assert_called_once_with("sarcasm.wav")
+        self.assertIn("疑似反諷", decision)
+        self.assertIn("你真的是太厲害了", decision)
+        titles = ("SenseVoiceSmall", "emotion2vec+", "XLM-RoBERTa", "聲音特徵統計", "文字線索分析")
+        positions = [panels.index(title) for title in titles]
+        self.assertEqual(positions, sorted(positions))
+        self.assertNotIn("%", panels[positions[1]:positions[2]])
+
+    def test_dashboard_dual_verdict_preserves_model_scores(self):
+        payload = analyze("sarcasm.wav")
+        payload["fusion_dual"] = fuse({**payload["asr"], "speech_emotion": "UNKNOWN"},
+                                      payload["text_sentiment"])
+        payload["emotion2vec"] = {
+            "label": "HAPPY", "top_score": .73, "agreement": "disagree",
+            "scores": [{"label": "HAPPY", "score": .73}, {"label": "SAD", "score": .27}],
+            "error": None, "truncated": False,
+        }
+        with patch("app.analyze", return_value=payload):
+            decision, panels, _, meta = render_dashboard("sarcasm.wav")
+        self.assertIn("無法判讀", decision)
+        self.assertIn(payload["fusion_dual"]["explanation"], decision)
+        self.assertEqual(meta["原本的 SenseVoice 融合結果"]["rule_id"], "R3")
+        self.assertIn("生氣 · ANGRY", panels)
+        self.assertIn("73.0%", panels)
+        self.assertIn("80.0%", panels)
+
+    def test_dashboard_keeps_low_confidence_label_separate_from_fusion(self):
+        payload = analyze("flat.wav")
+        sent = payload["text_sentiment"]
+        sent.update(label="negative", scores={"positive": .1775, "neutral": .3545, "negative": .468})
+        payload["fusion"] = fuse(payload["asr"], sent)
+        with patch("app.analyze", return_value=payload):
+            decision, panels, _, meta = render_dashboard("flat.wav")
+        self.assertIn("文字信心偏低", decision)
+        self.assertEqual(meta["融合規則"]["text_polarity"], "neutral")
+        self.assertIn('class="prediction">負面', panels)
+        self.assertIn("46.8%", panels)
+
+    def test_dashboard_preserves_and_escapes_long_transcript(self):
+        payload = analyze("happy.wav")
+        payload["text_pre"]["text_tw"] = "長句" * 500 + "<b>末尾</b>"
+        with patch("app.analyze", return_value=payload):
+            decision, panels, _, _ = render_dashboard("happy.wav")
+        self.assertIn("&lt;b&gt;末尾&lt;/b&gt;", decision)
+        self.assertNotIn("<b>末尾</b>", decision + panels)
