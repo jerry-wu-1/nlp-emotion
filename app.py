@@ -9,6 +9,7 @@ from pathlib import Path
 
 from src.asr_sensevoice import TAG
 from src.contracts import SPEECH_EMOTIONS
+from src.explain_features import text_clues, extract_acoustic_features
 from src.pipeline import analyze, analyze_text, modes
 
 ROOT = Path(__file__).resolve().parent
@@ -87,6 +88,54 @@ def render_speech_evidence(asr, *, simulated=False, speech_polarity=None):
     )
 
 
+
+def render_extra_evidence(audio_path, asr, text, *, simulated=False):
+    """僅在原有結果下方呈現額外統計，不影響任何分類或融合。"""
+    clues = text_clues(text)
+    rows = []
+    for title, terms in clues.items():
+        summary = "、".join(esc(term) for term in terms) if terms else "未檢出"
+        rows.append(f'<div class="evidence-row"><b>{esc(title)}</b><span>{summary}</span></div>')
+    text_card = ('<div class="result extra-evidence"><div class="eyebrow">文字表面線索（補充觀察）</div>'
+                 + "".join(rows)
+                 + '<div class="small">依有限字詞表與標點比對，不代表 XLM-RoBERTa 的注意力、因果依據或詞語權重。</div></div>')
+
+    if simulated:
+        audio_summary = '<div class="small">模擬模式沒有真實音訊，無法計算聲學特徵。</div>'
+    elif asr.get("error") or asr.get("language") == "nospeech":
+        audio_summary = '<div class="small">無有效語音結果，因此不顯示聲學特徵。</div>'
+    else:
+        try:
+            feats = extract_acoustic_features(audio_path, text)
+            def fmt(key, unit, decimals=1):
+                value = feats.get(key)
+                return "無法估計" if value is None else f"{value:.{decimals}f} {unit}"
+
+            measurements = (
+                ("音高中位數", fmt("pitch_median_hz", "Hz")),
+                ("音高起伏（90－10 百分位）", fmt("pitch_spread_hz", "Hz")),
+                ("音高取樣範圍", f'前 {feats["pitch_analyzed_s"]:.1f} 秒'),
+                ("平均音訊能量", fmt("rms_dbfs", "dBFS")),
+                ("能量起伏（90／10 百分位）", fmt("energy_spread_db", "dB")),
+                ("推估停頓（≥ 0.16 秒）", f'{feats["pause_count"]} 次，約 {feats["pause_total_s"]:.2f} 秒'),
+                ("中文語速估計", fmt("chinese_chars_per_s", "字／秒", 2)),
+            )
+            audio_summary = "".join(
+                f'<div class="evidence-row"><b>{esc(label)}</b><span>{esc(value)}</span></div>'
+                for label, value in measurements
+            )
+        except (OSError, RuntimeError, ValueError, ImportError) as exc:
+            audio_summary = '<div class="small">聲學指標暫時無法計算；不影響情緒與融合結果。</div>'
+
+    audio_card = ('<div class="result extra-evidence"><div class="eyebrow">聲音特徵統計（補充觀察）</div>'
+                  + audio_summary
+                  + '<div class="small">音高、能量、停頓與語速為從錄音額外估計的描述性指標，'
+                    '不是 SenseVoiceSmall 的內部判斷權重。能量受錄音設備與距離影響，'
+                    '停頓由簡易能量門檻推估，語速以逐字稿中文字數估計。'
+                    '本版未計算音色及聲音緊繃程度。</div></div>')
+    return audio_card + text_card
+
+
 def render_audio(path):
     payload = analyze(path)
     a, b, pre, f, t = (payload[k] for k in ("asr", "text_sentiment", "text_pre", "fusion", "timing_ms"))
@@ -96,9 +145,11 @@ def render_audio(path):
     marker = "warn" if f["verdict"] in ("CONFLICT", "UNDETERMINED") else ""
     html = (f'<div class="result decision {marker}"><div class="eyebrow">判讀結果　{esc(f["rule_id"])}</div>'
             f'<div class="verdict">{esc(f["verdict_zh"])}</div><div>{esc(note)}</div></div>')
+    html += details(pre, b, a)
+    # 保留原本判讀與文字百分比的位置，新增統計資訊放在最下方。
     html += render_speech_evidence(a, simulated=payload["mode"]["asr"] == "mock",
                                    speech_polarity=f["speech_polarity"])
-    html += details(pre, b, a)
+    html += render_extra_evidence(path, a, pre["text_tw"], simulated=payload["mode"]["asr"] == "mock")
     timing = (f'共 {t["total"]:,} ms　·　語音 {t["asr"]:,}　文字 {t["text"]:,}　融合 {t["fusion"]:,} ms')
     # 避免傳回伺服器路徑、例外細節或下載資訊。
     meta = {"模式": payload["mode"], "語言": a["language"], "事件": a["events"],
