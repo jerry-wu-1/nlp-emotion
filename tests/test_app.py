@@ -74,7 +74,8 @@ class DisplayTests(TestCase):
     def test_additional_evidence_does_not_require_audio_in_demo(self):
         html = render_extra_evidence("demo/sarcasm.wav", {"error": None}, "雖然不開心，但是結果值得！", simulated=True)
         self.assertIn("模擬模式沒有真實音訊", html)
-        self.assertIn("不開心", html)
+        self.assertIn("開心", html)
+        self.assertIn("否定用語", html)
         self.assertIn("但是", html)
         self.assertIn("驚嘆號 ×1", html)
         self.assertIn("不代表 XLM-RoBERTa", html)
