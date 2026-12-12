@@ -107,6 +107,19 @@ class DisplayTests(TestCase):
         self.assertIn("20.0%", html)
         self.assertIn("方向不同", html)
 
+    def test_failed_emotion2vec_reason_is_visible_and_escaped(self):
+        html = render_emotion2vec_evidence({
+            "emotion2vec": {"error": "emotion2vec+ 分析失敗（解析情緒分數：ValueError） <private>"}
+        })
+        self.assertIn("解析情緒分數：ValueError", html)
+        self.assertIn("&lt;private&gt;", html)
+        self.assertNotIn("<private>", html)
+
+    def test_compact_grid_wrappers(self):
+        html, _, _ = render_audio("demo/sarcasm.wav")
+        self.assertIn("analysis-grid analysis-results", html)
+        self.assertIn("analysis-grid analysis-observations", html)
+
     def test_no_false_silence_score(self):
         html, _, _ = render_audio("silence.wav")
         self.assertIn("無法判讀", html)
