@@ -66,8 +66,37 @@ def analyze(audio_path: str) -> c.PipelineResult:
                   "verdict": "UNDETERMINED", "verdict_zh": "無法判讀",
                   "sub_type": "FUSION_ERROR", "confidence": 0.0,
                   "rule_id": "R0", "explanation": "判讀失敗，請檢查融合模組。"}
+    # Optional second speech classifier: never replace the original ASR result.
+    # Compare speech polarity only: score scales of SenseVoice and emotion2vec+ differ.
+    extra = {}
+    if os.getenv("EMOTION2VEC_ENABLED", "0") == "1" and mode["asr"] == "real" and not asr.get("error") and text:
+        try:
+            from .emotion2vec_plus import predict
+            from .fusion import SPEECH_POLARITY, fuse
+            ev = predict(audio_path)
+            sv_polarity = SPEECH_POLARITY.get(asr.get("speech_emotion", ""), "unknown")
+            ev_polarity = SPEECH_POLARITY.get(ev["label"], "unknown")
+            if ev["error"]:
+                ev["agreement"] = "unavailable"
+            elif ev_polarity == "unknown" or sv_polarity == "unknown":
+                ev["agreement"] = "unavailable"
+            elif sv_polarity == ev_polarity:
+                ev["agreement"] = "agree"
+            else:
+                ev["agreement"] = "disagree"
+            # Conservative consensus mode: model disagreement => speech unknown => R0.
+            # Off by default so the published experimental baseline stays unchanged.
+            consensus = os.getenv("EMOTION2VEC_FUSION", "compare").lower() == "consensus"
+            if consensus and ev["agreement"] == "disagree":
+                alternate = fuse({**asr, "speech_emotion": "UNKNOWN"}, sentiment)
+                extra["fusion_dual"] = alternate
+            elif consensus and ev["agreement"] == "agree":
+                extra["fusion_dual"] = result
+            extra["emotion2vec"] = ev
+        except Exception:
+            log.exception("第二語音模型分析失敗，沿用 SenseVoice 結果")
     end = time.perf_counter()
     timing = {"asr": round((t1-start)*1000), "text": round((t2-t1)*1000),
               "fusion": round((end-t2)*1000), "total": round((end-start)*1000)}
     return {"asr": asr, "text_pre": pre, "text_sentiment": sentiment,
-            "fusion": result, "timing_ms": timing, "mode": mode}
+            "fusion": result, "timing_ms": timing, "mode": mode, **extra}
