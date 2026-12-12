@@ -24,7 +24,7 @@ _LABELS = {
     "angry": "ANGRY", "disgusted": "DISGUSTED", "disgust": "DISGUSTED",
     "fearful": "FEARFUL", "fear": "FEARFUL", "happy": "HAPPY",
     "neutral": "NEUTRAL", "sad": "SAD", "surprised": "SURPRISED",
-    "other": "UNKNOWN", "unknown": "UNKNOWN", "": "UNKNOWN",
+    "other": "UNKNOWN", "unknown": "UNKNOWN", "<unk>": "UNKNOWN", "": "UNKNOWN",
 }
 # emotion2vec+ 的 utterance 分類更適合短句；完整錄音仍交給 SenseVoice。
 MAX_ANALYZE_SECONDS = 30
@@ -68,8 +68,10 @@ def get_model():
 def _canonical(label: str) -> str:
     # 官方模型常回傳「生气/angry」等雙語標籤，末欄可能是空字串。
     name = str(label).rsplit("/", 1)[-1].strip().lower()
+    if name.startswith("unuse"):
+        return "UNKNOWN"
     if name not in _LABELS:
-        raise ValueError("emotion2vec+ 回傳未知的情緒類別")
+        raise ValueError(f"emotion2vec+ 未知情緒類別：{name[:32]}")
     return _LABELS[name]
 
 
@@ -120,6 +122,7 @@ def predict(audio_path: str) -> dict:
     """同一份音訊另做情緒分類；出錯只影響附加功能，不影響原本判讀。"""
     result = empty_result()
     started = time.perf_counter()
+    stage = "解碼音訊"
     try:
         samples = convert_audio(Path(audio_path))
         seconds = len(samples) / SAMPLE_RATE
@@ -128,6 +131,7 @@ def predict(audio_path: str) -> dict:
         if seconds <= 0 or not samples.any():
             return result
 
+        stage = "準備 16kHz WAV"
         import numpy as np
         samples = samples[:MAX_ANALYZE_SECONDS * SAMPLE_RATE]
         pcm = (np.clip(samples, -1.0, 1.0) * 32767).astype("<i2")
@@ -140,14 +144,19 @@ def predict(audio_path: str) -> dict:
                 wav.setframerate(SAMPLE_RATE)
                 wav.writeframes(pcm.tobytes())
             with _LOCK:
-                output = get_model().generate(
+                stage = "載入 emotion2vec+ 模型"
+                model = get_model()
+                stage = "執行 emotion2vec+ 推論"
+                output = model.generate(
                     input=str(wav_path), output_dir=folder,
                     granularity="utterance", extract_embedding=False,
                 )
+        stage = "解析情緒分數"
         result.update(parse_scores(output))
     except Exception as exc:
-        _LOG.exception("emotion2vec+ 執行失敗")
-        result["error"] = f"emotion2vec+ 無法完成分析（{type(exc).__name__}）"
+        _LOG.exception("emotion2vec+ 執行失敗（階段：%s）", stage)
+        # UI uses only the exception class and stage, not filesystem paths or private details.
+        result["error"] = f"emotion2vec+ 分析失敗（{stage}：{type(exc).__name__}）；請查看終端機錯誤。"
     finally:
         result["latency_ms"] = round((time.perf_counter() - started) * 1000)
     return result
