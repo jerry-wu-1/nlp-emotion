@@ -53,3 +53,21 @@ button.primary, .gradio-container label.selected { background: #087769 !importan
 .evidence-row { display: flex; justify-content: space-between; align-items: baseline; gap: 16px; padding: 7px 0; border-bottom: 1px solid var(--border-color-primary); }
 .evidence-row span { text-align: right; word-break: break-word; }
 @media (max-width: 640px) { .evidence-row { flex-direction: column; align-items: flex-start; gap: 2px; } .evidence-row span { text-align: left; } }
+
+/* Compact desktop result cards; all model outputs remain visible without a tall single column. */
+.analysis-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; margin-top: 12px; align-items: start; }
+.analysis-grid > .result { margin: 0; min-width: 0; padding: 14px 16px; }
+.analysis-grid .small { margin-top: 6px; line-height: 1.45; font-size: 12px; }
+.analysis-grid .speech-title { font-size: 16px; margin: 4px 0 8px; }
+.analysis-grid .speech-chips { margin: 7px 0; gap: 5px; }
+.analysis-grid .speech-chip { font-size: 12px; padding: 3px 7px; }
+.analysis-grid .pair { padding: 7px 0; margin: 5px 0 8px; }
+.analysis-grid .quote { font-size: 17px; margin: 4px 0 8px; }
+.analysis-grid .bar { grid-template-columns: 43px minmax(0, 1fr) 52px; gap: 6px; margin: 5px 0; font-size: 12px; }
+.analysis-grid .evidence-row { padding: 4px 0; gap: 10px; font-size: 13px; }
+.analysis-grid .evidence-row b { flex: 0 0 43%; }
+.analysis-grid .evidence-row span { flex: 1; }
+@media (max-width: 760px) {
+  .analysis-grid { grid-template-columns: 1fr; }
+  .analysis-grid > .result { padding: 13px 15px; }
+}
