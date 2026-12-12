@@ -3,7 +3,7 @@ import os
 from unittest import TestCase
 from unittest.mock import patch
 
-from app import main, render_audio, render_speech_evidence, render_extra_evidence, render_text
+from app import main, render_audio, render_speech_evidence, render_extra_evidence, render_emotion2vec_evidence, render_text
 from src.pipeline import modes
 
 
@@ -92,6 +92,20 @@ class DisplayTests(TestCase):
         self.assertIn("2 次", html)
         self.assertIn("中文語速估計", html)
         extract.assert_called_once_with("voice.wav", "你真好！")
+
+    def test_emotion2vec_scores_render_only_when_available(self):
+        self.assertEqual(render_emotion2vec_evidence({}), "")
+        html = render_emotion2vec_evidence({
+            "emotion2vec": {
+                "label": "SAD", "top_score": 0.8, "agreement": "disagree",
+                "scores": [{"label": "SAD", "score": .8, "raw_label": "sad"},
+                           {"label": "HAPPY", "score": .2, "raw_label": "happy"}],
+                "error": None, "truncated": False,
+            }
+        })
+        self.assertIn("80.0%", html)
+        self.assertIn("20.0%", html)
+        self.assertIn("方向不同", html)
 
     def test_no_false_silence_score(self):
         html, _, _ = render_audio("silence.wav")
