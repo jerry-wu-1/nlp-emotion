@@ -18,6 +18,12 @@ class TestEmotion2vecPlus(unittest.TestCase):
         self.assertAlmostEqual(out["top_score"], .74)
         self.assertEqual(out["scores"][1]["label"], "HAPPY")
 
+    def test_official_unknown_token_is_accepted(self):
+        # FunASR can emit the official ninth class as either an empty label or <unk>.
+        result = ev.parse_scores([{"labels": ["生气/angry", "<unk>"], "scores": [0.92, 0.08]}])
+        self.assertEqual(result["label"], "ANGRY")
+        self.assertEqual(result["scores"][1]["label"], "UNKNOWN")
+
     def test_invalid_scores_are_not_presented_as_confidence(self):
         for payload in [
             [{"labels": ["angry"], "scores": [87.0]}],
