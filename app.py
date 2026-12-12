@@ -136,10 +136,46 @@ def render_extra_evidence(audio_path, asr, text, *, simulated=False):
     return audio_card + text_card
 
 
+def render_emotion2vec_evidence(payload):
+    """Display real per-class classifier scores and agreement with SenseVoice."""
+    ev = payload.get("emotion2vec")
+    if ev is None:
+        return ""
+    if ev.get("error"):
+        return ('<div class="result extra-evidence"><div class="eyebrow">emotion2vec+ 補充情緒模型</div>'
+                '<div class="small">第二模型分析失敗，仍保留原本 SenseVoice 與文字融合結果。</div></div>')
+    tone = ev.get("label", "UNKNOWN")
+    top = ev.get("top_score")
+    label = f'{TONE.get(tone, "無法辨識")} · {tone}'
+    rows = sorted(ev.get("scores", []), key=lambda x: -x["score"])
+    bars = "".join(
+        f'<div class="bar"><span>{esc(TONE.get(row["label"], "其他"))}</span>'
+        f'<div class="track"><div class="positive" style="width:{row["score"]*100:.2f}%"></div></div>'
+        f'<b>{row["score"]*100:.1f}%</b></div>'
+        for row in rows if row["label"] != "UNKNOWN"
+    )
+    status = {"agree": "與 SenseVoice 的正／中／負方向一致",
+              "disagree": "與 SenseVoice 的正／中／負方向不同",
+              "unavailable": "無法比較語音方向"}.get(ev.get("agreement"), "無法比較")
+    suffix = '（僅分析音檔前 30 秒）' if ev.get("truncated") else ""
+    return (
+        '<div class="result extra-evidence">'
+        '<div class="eyebrow">第二語音模型 · emotion2vec+</div>'
+        f'<div class="speech-title">語音情緒：{esc(label)}'
+        f'{f" · {top*100:.1f}%" if top is not None else ""}</div>'
+        f'{bars}'
+        f'<div class="small">{esc(status)}{suffix}</div>'
+        '<div class="small">百分比是 emotion2vec+ 自身分類分數，不是正確率，'
+        '也不能直接與 SenseVoice 標籤換算或相加。</div></div>'
+    )
+
+
 def render_audio(path):
     payload = analyze(path)
     a, b, pre, f, t = (payload[k] for k in ("asr", "text_sentiment", "text_pre", "fusion", "timing_ms"))
-    note = a["error"] or f["explanation"]
+    chosen_fusion = payload.get("fusion_dual", f)
+    note = a["error"] or chosen_fusion["explanation"]
+    f = chosen_fusion
     if a["language"] not in ("zh", "yue", "nospeech", "unknown"):
         note += " 本次語言不在中文測試範圍，分數僅供參考。"
     marker = "warn" if f["verdict"] in ("CONFLICT", "UNDETERMINED") else ""
@@ -148,14 +184,19 @@ def render_audio(path):
     html += details(pre, b, a)
     # 保留原本判讀與文字百分比的位置，新增統計資訊放在最下方。
     html += render_speech_evidence(a, simulated=payload["mode"]["asr"] == "mock",
-                                   speech_polarity=f["speech_polarity"])
+                                   speech_polarity=payload["fusion"]["speech_polarity"])
+    html += render_emotion2vec_evidence(payload)
     html += render_extra_evidence(path, a, pre["text_tw"], simulated=payload["mode"]["asr"] == "mock")
-    timing = (f'共 {t["total"]:,} ms　·　語音 {t["asr"]:,}　文字 {t["text"]:,}　融合 {t["fusion"]:,} ms')
+    timing = (f'共 {t["total"]:,} ms　·　語音 {t["asr"]:,}　文字 {t["text"]:,}　'
+              f'融合與附加模型 {t["fusion"]:,} ms')
     # 避免傳回伺服器路徑、例外細節或下載資訊。
     meta = {"模式": payload["mode"], "語言": a["language"], "事件": a["events"],
             "音訊長度（秒）": a["duration_sec"], "原始輸出": a["raw_output"],
             "模型輸入": pre["text_for_model"], "文字模型": b["model_name"],
             "融合規則": f, "分段耗時（ms）": t}
+    if "emotion2vec" in payload:
+        meta["第二語音模型"] = payload["emotion2vec"]
+        meta["原本的 SenseVoice 融合結果"] = payload["fusion"]
     return html, timing, meta
 
 
