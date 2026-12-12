@@ -1,0 +1,4 @@
+-r requirements/asr.txt
+-r requirements/text.txt
+-r requirements/eval.txt
+-r requirements/app.txt

@@ -1,0 +1,6 @@
+# Text only: the PyTorch range matches the audio module.
+torch>=2.6,<2.9
+transformers>=4.50,<5
+sentencepiece>=0.2,<1
+protobuf>=4.25,<7
+opencc-python-reimplemented==0.1.7

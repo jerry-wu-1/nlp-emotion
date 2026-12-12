@@ -1,0 +1,152 @@
+"""聲情對照。python app.py 使用真實模型，python app.py --demo 免下載模型。"""
+from __future__ import annotations
+
+import argparse
+from html import escape
+import os
+from pathlib import Path
+
+from src.pipeline import analyze, analyze_text, modes
+
+ROOT = Path(__file__).resolve().parent
+NAMES = {"positive": "正面", "neutral": "中立", "negative": "負面"}
+TONE = {"HAPPY": "開心", "SAD": "難過", "ANGRY": "生氣", "NEUTRAL": "平淡",
+        "FEARFUL": "害怕", "DISGUSTED": "厭惡", "SURPRISED": "驚訝", "UNKNOWN": "無法辨識"}
+EXAMPLES = {"稱讚與遲到": "sarcasm", "通過考試": "happy", "會議通知": "flat",
+            "失去寵物": "sad", "苦笑自嘲": "bitter", "沒有說話": "silence"}
+SENTENCES = ["今天考試過了，好開心！", "明天早上九點在三樓開會。", "我的貓昨天走了。",
+             "太棒了，今天又要重做整份報告。"]
+
+
+def esc(value):
+    return escape(str(value), quote=True)
+
+
+def details(pre, sent, asr=None):
+    if sent["error"]:
+        return '<div class="result warn">文字分類未完成，請在主機確認 OpenCC、模型與網路設定。</div>'
+    if pre["is_empty"]:
+        return '<div class="result">沒有可供分類的文字。</div>'
+    label = NAMES[sent["label"]]
+    title = "文字情緒" if asr is None else "逐字稿"
+    html = f'<div class="result"><div class="eyebrow">{title}</div><div class="quote">{esc(pre["text_tw"])}</div>'
+    if asr is not None:
+        tone = esc(asr["speech_emotion"])
+        html += (f'<div class="pair"><div>語氣<b>{TONE.get(tone, "未知")} · {tone}</b></div>'
+                 f'<div>文字分類<b>{label}</b></div></div>')
+    else:
+        html += f'<div class="textlabel">模型判斷為{label}</div>'
+    for key, name in NAMES.items():
+        pct = float(sent["scores"][key]) * 100
+        html += (f'<div class="bar"><span>{name}</span><div class="track">'
+                 f'<div class="{key}" style="width:{pct:.3f}%"></div></div><b>{pct:.1f}%</b></div>')
+    return html + '<div class="small">百分比為文字分類分數，無法代表反諷機率。</div></div>'
+
+
+def render_audio(path):
+    payload = analyze(path)
+    a, b, pre, f, t = (payload[k] for k in ("asr", "text_sentiment", "text_pre", "fusion", "timing_ms"))
+    note = a["error"] or f["explanation"]
+    if a["language"] not in ("zh", "yue", "nospeech", "unknown"):
+        note += " 本次語言不在中文測試範圍，分數僅供參考。"
+    marker = "warn" if f["verdict"] in ("CONFLICT", "UNDETERMINED") else ""
+    html = (f'<div class="result decision {marker}"><div class="eyebrow">判讀結果　{esc(f["rule_id"])}</div>'
+            f'<div class="verdict">{esc(f["verdict_zh"])}</div><div>{esc(note)}</div></div>')
+    html += details(pre, b, a)
+    timing = (f'共 {t["total"]:,} ms　·　語音 {t["asr"]:,}　文字 {t["text"]:,}　融合 {t["fusion"]:,} ms')
+    # 避免傳回伺服器路徑、例外細節或下載資訊。
+    meta = {"模式": payload["mode"], "語言": a["language"], "事件": a["events"],
+            "音訊長度（秒）": a["duration_sec"], "原始輸出": a["raw_output"],
+            "模型輸入": pre["text_for_model"], "文字模型": b["model_name"],
+            "融合規則": f, "分段耗時（ms）": t}
+    return html, timing, meta
+
+
+def render_text(text):
+    pre, sent = analyze_text((text or "")[:5000])
+    html = details(pre, sent)
+    if not sent["error"] and not pre["is_empty"]:
+        html += (f'<div class="small">輸入模型的文字　{esc(pre["text_for_model"])}<br>'
+                 f'{esc(sent["model_name"])}　·　{int(sent["latency_ms"])} ms</div>')
+    return html
+
+
+def build_app():
+    import gradio as gr
+
+    settings = modes()
+    simulated = [label for key, label in zip(("asr", "text", "fusion"), ("語音", "文字", "融合"))
+                 if settings[key] == "mock"]
+    badge = "模擬資料 · " + "、".join(simulated) if simulated else "實際模型"
+    sample_dir = ROOT / "data" / "demo_samples"
+    samples = [str(p) for p in sorted(sample_dir.glob("*")) if p.suffix.lower() in {".wav", ".mp3", ".webm"}]
+    theme = gr.themes.Soft(primary_hue="teal", neutral_hue="slate",
+                           font=["Arial", "PingFang TC", "Microsoft JhengHei", "sans-serif"])
+    with gr.Blocks(title="聲情對照｜雙模態情緒分析", analytics_enabled=False, theme=theme,
+                   css_paths=[str(ROOT / "src" / "style.css")], delete_cache=(1800, 3600)) as demo:
+        gr.HTML(f"""<header class="mast"><div><div class="eyebrow">NLP　/　雙模態情緒分析</div>
+        <h1>聲情對照</h1><div>說了什麼，和聽起來的感覺一致嗎？</div></div>
+        <div class="mode">{badge}</div></header>""")
+        with gr.Tab("語音與文字"):
+            with gr.Row():
+                with gr.Column(scale=9, min_width=275):
+                    if settings["asr"] == "mock":
+                        gr.Markdown("### 選一個示範情境\n使用預設逐字稿與語氣，方便檢查判讀規則。")
+                        choice = gr.Radio(list(EXAMPLES), value=next(iter(EXAMPLES)), show_label=False)
+                        start = gr.Button("查看判讀", variant="primary")
+                        source = choice
+                        def on_click(name):
+                            return render_audio(EXAMPLES[name] + ".wav")
+                    else:
+                        gr.Markdown("### 錄音或上傳音檔\n建議錄製一句完整的話，最長 5 分鐘。")
+                        source = gr.Audio(sources=["upload", "microphone"], type="filepath",
+                                          show_label=False, editable=False)
+                        start = gr.Button("開始分析", variant="primary")
+                        on_click = render_audio
+                        if samples:
+                            gr.Examples(examples=samples[:6], inputs=source, label="示範音檔")
+                    gr.Markdown("#### 觀察重點\n試著用開心和不耐煩的語氣，各說一次「謝謝你喔」。比較兩次的文字分數與語氣標籤。")
+                with gr.Column(scale=11, min_width=275):
+                    initial = on_click(next(iter(EXAMPLES))) if settings["asr"] == settings["text"] == "mock" else (
+                        '<div class="result blank">開始分析後，這裡會顯示逐字稿、語氣與文字分數。</div>', "", {})
+                    result = gr.HTML(value=initial[0])
+                    timing = gr.Markdown(initial[1])
+                    with gr.Accordion("查看原始標籤與執行細節", open=False):
+                        debug = gr.JSON(value=initial[2], show_label=False)
+                targets = [result, timing, debug]
+                start.click(on_click, inputs=source, outputs=targets, api_name=False)
+                if settings["asr"] == "mock":
+                    choice.change(on_click, inputs=choice, outputs=targets, api_name=False)
+                else:
+                    source.change(lambda: ("", "", {}), outputs=targets, api_name=False)
+        with gr.Tab("文字分類實驗"):
+            with gr.Row():
+                with gr.Column(scale=9, min_width=275):
+                    gr.Markdown("### 只看文字，會怎麼判斷？")
+                    if settings["text"] == "mock":
+                        gr.Markdown("目前以關鍵字模擬分數，無法用來評估模型。")
+                    sentence = gr.Textbox(value=SENTENCES[0], label="輸入一句話", lines=3, max_lines=6)
+                    run_text = gr.Button("分析文字", variant="primary")
+                    gr.Examples([[s] for s in SENTENCES], inputs=sentence, label="換一句試試")
+                with gr.Column(scale=11, min_width=275):
+                    text_out = gr.HTML('<div class="result blank">按下分析文字，查看正面、中立和負面的分數。</div>')
+                sentence.input(lambda: "", outputs=text_out, api_name=False)
+                run_text.click(render_text, inputs=sentence, outputs=text_out, api_name=False)
+                sentence.submit(render_text, inputs=sentence, outputs=text_out, api_name=False)
+        gr.HTML('<div class="foot">僅供課堂研究。語氣和文字有落差時，請回聽原音並參考上下文。請使用已取得同意的錄音。</div>')
+    return demo.queue(default_concurrency_limit=1, max_size=12)
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--demo", action="store_true", help="模擬 A、B，保留正式融合規則")
+    parser.add_argument("--port", type=int, default=7860)
+    args = parser.parse_args()
+    if args.demo:
+        os.environ.update(MOCK_ASR="1", MOCK_TEXT="1", MOCK_FUSION="0")
+    build_app().launch(server_name="127.0.0.1", server_port=args.port, share=False,
+                       show_api=False, max_file_size="30mb", enable_monitoring=False)
+
+
+if __name__ == "__main__":
+    main()
