@@ -3,7 +3,7 @@ import os
 from unittest import TestCase
 from unittest.mock import patch
 
-from app import main, render_audio, render_speech_evidence, render_text
+from app import main, render_audio, render_speech_evidence, render_extra_evidence, render_text
 from src.pipeline import modes
 
 
@@ -70,6 +70,27 @@ class DisplayTests(TestCase):
         self.assertIn("無情緒標籤", html)
         self.assertIn("非真實錄音推論", html)
         self.assertNotIn("0.0%", html)
+
+    def test_additional_evidence_does_not_require_audio_in_demo(self):
+        html = render_extra_evidence("demo/sarcasm.wav", {"error": None}, "雖然不開心，但是結果值得！", simulated=True)
+        self.assertIn("模擬模式沒有真實音訊", html)
+        self.assertIn("不開心", html)
+        self.assertIn("但是", html)
+        self.assertIn("驚嘆號 ×1", html)
+        self.assertIn("不代表 XLM-RoBERTa", html)
+
+    @patch("app.extract_acoustic_features")
+    def test_real_audio_calculations_show_after_original_result(self, extract):
+        extract.return_value = {
+            "rms_dbfs": -18.0, "energy_spread_db": 3.2,
+            "pitch_median_hz": 180.0, "pitch_spread_hz": 30.0, "pitch_analyzed_s": 4.0,
+            "pause_count": 2, "pause_total_s": 0.45, "chinese_chars_per_s": 3.0,
+        }
+        html = render_extra_evidence("voice.wav", {"error": None, "language": "zh"}, "你真好！")
+        self.assertIn("180.0 Hz", html)
+        self.assertIn("2 次", html)
+        self.assertIn("中文語速估計", html)
+        extract.assert_called_once_with("voice.wav", "你真好！")
 
     def test_no_false_silence_score(self):
         html, _, _ = render_audio("silence.wav")
