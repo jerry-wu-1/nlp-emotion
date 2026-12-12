@@ -1,0 +1,5 @@
+﻿model,script,n,correct,accuracy,f1_positive,f1_neutral,f1_negative,macro_f1
+lxyuan/distilbert-base-multilingual-cased-sentiments-student,tw,60,35,0.583333,0.642857,0.25,0.7,0.530952
+lxyuan/distilbert-base-multilingual-cased-sentiments-student,cn,60,34,0.566667,0.62963,0.173913,0.697674,0.500406
+cardiffnlp/twitter-xlm-roberta-base-sentiment,tw,60,54,0.9,0.883721,0.97561,0.833333,0.897555
+cardiffnlp/twitter-xlm-roberta-base-sentiment,cn,60,55,0.916667,0.888889,1.0,0.857143,0.915344
