@@ -1,15 +1,31 @@
-# 聲情對照 · 雙模態情緒分析
+# 聲情對照｜雙模態情緒分析
 
-輸入一段錄音，同時查看語音情緒、逐字稿、文字正中負分數與判讀原因。當文字和語氣方向相反，系統會標出值得回聽的地方。「疑似反諷」是一項規則提示，不能直接證明說話人的意圖。
+我們把一段錄音轉成文字，再比對說話的語氣和文字情緒，找出值得回聽的落差。
 
-## 組員從這裡開始
+**把 [AI_START.md](AI_START.md) 下載後傳給 AI。** 它會先問你負責哪一組、想做什麼。也可以直接說你需要什麼。
 
-| 想做什麼 | 打開哪一份 |
-|---|---|
-| 安裝、試用、看自己負責哪一段 | [組員操作手冊](TEAM.md) · [分工與 Git 操作](OWNERS.md) |
-| 看系統資料流、研究問題與比較方式 | [實驗架構與步驟](EXPERIMENTS.md) · [簡報用架構圖](report/experiment-design.svg) |
-| 用手機錄 10 段交給 C | [A 台詞](data/RECORDING.md#a) · [B 台詞](data/RECORDING.md#b) · [C 台詞](data/RECORDING.md#c) · [D 台詞](data/RECORDING.md#d) |
-| 做簡報或寫報告 | [A 語音](report/A_asr_deploy.md) · [B 文字](report/B_text_conclusion.md) · [C 融合](report/C_motivation_fusion.md) · [D 示範](report/D_app_demo.md) |
+> 我是 C，現在要收錄音，請帶我做第一步。
+
+換成自己的代號與任務即可。只交錄音可直接看 [A](data/RECORDING.md#a) ／ [B](data/RECORDING.md#b) ／ [C](data/RECORDING.md#c) ／ [D](data/RECORDING.md#d)，用手機就能完成。
+
+[安裝與操作](TEAM.md) · [實驗架構與方法](EXPERIMENTS.md) · [簡報用圖](report/experiment-design.svg) · [分工與提交](OWNERS.md)
+
+<details>
+<summary>需要程式才下載或更新</summary>
+
+先接受私人儲存庫邀請。第一次下載可用 Code → Download ZIP 解壓縮，或執行以下兩行。
+
+```sh
+git clone https://github.com/jerry-wu-1/nlp-emotion.git
+cd nlp-emotion
+```
+
+已用 Git 下載的人，在專案裡用 `git status` 確認位於 `main` 且沒有待提交修改，再用 `git pull --ff-only` 更新。
+
+</details>
+
+<details>
+<summary>展開詳細指令、測試數據與各組講稿</summary>
 
 **目前有 60 句文字的四組實測資料。** [查看基準結果](report/benchmarks/summary.csv)。40 段錄音的部分已有台詞、標註與評測程式，實際結果待收音後產生。
 
@@ -129,3 +145,5 @@ PowerShell 設定範例為 `$env:MOCK_ASR="1"`，macOS 為 `export MOCK_ASR=1`�
 預設只開本機。GitHub 私人儲存庫管理程式碼存取，網頁展示是另一項功能。需要臨時網址時，可手動執行 `python scripts/run_public.py --provider gradio`，或先在本機環境設定 NGROK_AUTHTOKEN 再執行 `python scripts/run_public.py`。依提示設定一次性的展示密碼，帳號為 demo。可附加 `--demo` 分享模擬版。請只分享給預定參與者，完成後按 Ctrl+C 結束。外部通道需要網路及第三方服務，本次僅實測本機網頁。
 
 不要把個人帳密、模型、未獲授權的錄音、學號或個人心得提交 Git。第三方模型使用條款請見 [SenseVoice](https://github.com/QwenAudio/SenseVoice)、[DistilBERT](https://huggingface.co/lxyuan/distilbert-base-multilingual-cased-sentiments-student) 和 [XLM-RoBERTa](https://huggingface.co/cardiffnlp/twitter-xlm-roberta-base-sentiment)。專案不包含模型權重。
+
+</details>
