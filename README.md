@@ -31,6 +31,38 @@ cd nlp-emotion
 
 ![真實網頁輸入一段語音，查看語氣與文字分數](report/screenshots/audio.png)
 
+
+## 可選功能：emotion2vec+ 第二語音模型（實驗版）
+
+這項功能在[獨立開發分支](https://github.com/jerry-wu-1/nlp-emotion/tree/feature/speech-emotion-evidence-ui-20261212) 中，**預設關閉**，不影響已完成的 60 句文字實驗或原本的 SenseVoice 融合結果。第一次使用須下載額外模型。建議先用 base／CPU，避免 RTX 4070 8GB 顯存與 SenseVoice 同時載入造成不足。
+
+在 Windows PowerShell、專案根目錄操作：
+
+```powershell
+# 若使用此開發分支，先確認 git status 沒有尚未提交的修改
+git fetch origin
+git switch feature/speech-emotion-evidence-ui-20261212
+
+# 首次下載／驗證第二模型（只下載 emotion2vec+，不用重載其他模型）
+$env:EMOTION2VEC_MODEL = "base"
+$env:EMOTION2VEC_DEVICE = "cpu"
+.\.venv\Scripts\python.exe scripts/download_models.py --emotion-only
+
+# 開啟第二模型並用比較模式（原本融合判讀不變）
+$env:MOCK_ASR = "0"
+$env:MOCK_TEXT = "0"
+$env:MOCK_FUSION = "0"
+$env:EMOTION2VEC_ENABLED = "1"
+$env:EMOTION2VEC_FUSION = "compare"
+.\.venv\Scripts\python.exe app.py
+```
+
+開啟 `http://127.0.0.1:7860`，錄音後會看到原本的 SenseVoice 情緒及融合結果，下面另外顯示 emotion2vec+ 各類情緒分數與兩個語音模型是否同屬正／中／負方向。**分數屬於第二模型自身的分類輸出，不能與 SenseVoice 分數混加。**
+
+如果想試**雙模型保守融合**，在啟動前改成 `$env:EMOTION2VEC_FUSION = "consensus"`：兩個語音模型的正／中／負方向相同時沿用既有融合結果，不同時改為「無法判讀」R0。模型失敗或無法比較時保留原結果。這是新增的**規則式試驗**，沒有經過 40 段錄音驗證，不能直接宣稱準確率更高。長音檔的第二模型只讀前 30 秒。
+
+若要恢復原版行為：`$env:EMOTION2VEC_ENABLED = "0"` 並重新啟動 `app.py`。若切換回 main，須先在 Git 分支上處理好自己的修改，不要強制覆蓋組員程式。
+
 ## 1　選擇啟動方式
 
 在 VS Code 開啟包含 `app.py` 的專案根目錄，選「終端機 → 新增終端機」。已經取得專案的人不需再執行 git init。使用 Python 3.11 或 3.12，以下以 3.12 為例。
