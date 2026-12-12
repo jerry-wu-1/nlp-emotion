@@ -2,7 +2,16 @@
 
 輸入一段錄音，同時查看語音情緒、逐字稿、文字正中負分數與判讀原因。當文字和語氣方向相反，系統會標出值得回聽的地方。「疑似反諷」是一項規則提示，不能直接證明說話人的意圖。
 
-**第一次打開專案**　想快速了解操作可先跑示範版。想看第二章講稿、文字模型結果與問答，直接開啟 [應用介紹與文本實驗](report/B_text_conclusion.md)。要一起維護程式，請閱讀 [組員 Git 操作](OWNERS.md)。
+## 組員從這裡開始
+
+| 想做什麼 | 打開哪一份 |
+|---|---|
+| 安裝、試用、看自己負責哪一段 | [組員操作手冊](TEAM.md) · [分工與 Git 操作](OWNERS.md) |
+| 看系統資料流、研究問題與比較方式 | [實驗架構與步驟](EXPERIMENTS.md) · [簡報用架構圖](report/experiment-design.svg) |
+| 用手機錄 10 段交給 C | [A 台詞](data/RECORDING.md#a) · [B 台詞](data/RECORDING.md#b) · [C 台詞](data/RECORDING.md#c) · [D 台詞](data/RECORDING.md#d) |
+| 做簡報或寫報告 | [A 語音](report/A_asr_deploy.md) · [B 文字](report/B_text_conclusion.md) · [C 融合](report/C_motivation_fusion.md) · [D 示範](report/D_app_demo.md) |
+
+**目前有 60 句文字的四組實測資料。** [查看基準結果](report/benchmarks/summary.csv)。40 段錄音的部分已有台詞、標註與評測程式，實際結果待收音後產生。
 
 ![真實網頁輸入一段語音，查看語氣與文字分數](report/screenshots/audio.png)
 
@@ -55,7 +64,7 @@ python app.py
 
 開啟本機網址，先上傳短 WAV 或 MP3，或選麥克風錄一句話，再按「開始分析」。可用 [SenseVoice 官方中文範例](https://huggingface.co/FunAudioLLM/SenseVoiceSmall/blob/main/example/zh.mp3) 測試。這次實測得到「開放時間早上9點至下午5點。」與 NEUTRAL。再次執行會重用模型。支援上傳至 30 MB，解碼後允許 0.2 至 300 秒。放在 `data/demo_samples/` 的 WAV、MP3、WEBM 最多會有六段列為網頁範例，請只放可以讓訪客存取的錄音。
 
-**只有報告文字部分**可跳過語音模型、FFmpeg 和 Gradio，直接使用下一節的文字實驗。要在網頁實測文字但不下載語音模型，請同時安裝 app 和 text 套件，將 `MOCK_ASR=1` 設好後執行 `python app.py`，切到「文字分類實驗」。此時不要加 `--demo`，避免文字模型也切成模擬。
+**只跑文字實驗**可跳過語音模型、FFmpeg 和 Gradio，直接使用下一節的文字實驗。要在網頁實測文字，請同時安裝 app 和 text 套件，執行 `python app.py --text-only`，切到「文字分類實驗」。這個模式只模擬語音，`--demo` 則會連文字一起模擬。
 
 ## 3　驗收及數據
 
@@ -85,9 +94,10 @@ python -m eval.eval_text
 
 ### 語音與融合 C
 
-依照 [錄音腳本](data/eval_set.csv) 分配給四人，每人錄製十段，標準答案先請其他人複核。錄音放在 `data/eval_audio/`，檔名依清單 A01.wav 至 D10.wav。詳細說明見 [規則與評測](report/C_motivation_fusion.md)。備齊音檔並關閉模擬開關後執行下列命令，查看 `eval/results/` 的 CSV 與混淆矩陣。
+四位組員依[個人錄音單](data/RECORDING.md)各錄十段，放進 `data/eval_audio/`。C 核對[評測清單](data/eval_set.csv)與實際錄音，先跑第一行檢查。40 段齊全、標註複核、關閉模擬開關後再跑第二行。結果放在 `eval/results/`，詳見[如何看懂混淆矩陣與誤判](EXPERIMENTS.md#audio)。
 
 ```bash
+python scripts/check_recordings.py
 python -m eval.run_eval --compare 0.7
 ```
 

@@ -11,6 +11,8 @@
 
 組員各自維護 report 下對應的講稿與驗證紀錄。若要調整跨模組的欄位，先與其他使用者確認，再連同測試更新。
 
+共用說明分成[操作手冊](TEAM.md)和[實驗架構與步驟](EXPERIMENTS.md)。更新錄音清單時，C 同步核對[手機錄音單](data/RECORDING.md)、[檢查工具](scripts/check_recordings.py)和[測試](tests/test_recordings.py)。若修改實驗條件，也請核對[簡報用圖](report/experiment-design.svg)。
+
 ## 第一次下載
 
 接受私人儲存庫的邀請，在終端機執行下列指令。已經 clone 過的人在原本的資料夾更新即可。

@@ -3,7 +3,26 @@ import os
 from unittest import TestCase
 from unittest.mock import patch
 
-from app import render_audio, render_text
+from app import main, render_audio, render_text
+from src.pipeline import modes
+
+
+class StartupTests(TestCase):
+    @patch.dict(os.environ, MOCK_ASR="0", MOCK_TEXT="1", MOCK_FUSION="1")
+    @patch("app.build_app")
+    def test_text_only(self, build):
+        with patch("sys.argv", ["app.py", "--text-only"]):
+            main()
+        self.assertEqual(modes(), {"asr": "mock", "text": "real", "fusion": "real"})
+        self.assertFalse(build.return_value.launch.call_args.kwargs["share"])
+
+    @patch.dict(os.environ, MOCK_ASR="0", MOCK_TEXT="0", MOCK_FUSION="0")
+    @patch("app.build_app")
+    def test_demo_and_default(self, build):
+        for args, mode in [([], "real"), (["--demo"], "mock")]:
+            with self.subTest(args=args), patch("sys.argv", ["app.py", *args]):
+                main()
+                self.assertEqual(modes(), {"asr": mode, "text": mode, "fusion": "real"})
 
 
 @patch.dict(os.environ, MOCK_ASR="1", MOCK_TEXT="1", MOCK_FUSION="0")

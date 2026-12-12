@@ -1,9 +1,9 @@
-"""聲情對照。python app.py 使用真實模型，python app.py --demo 免下載模型。"""
+"""聲情對照。預設完整模型，--text-only 只模擬語音，--demo 免下載模型。"""
 from __future__ import annotations
 
 import argparse
-from html import escape
 import os
+from html import escape
 from pathlib import Path
 
 from src.pipeline import analyze, analyze_text, modes
@@ -139,11 +139,15 @@ def build_app():
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--demo", action="store_true", help="模擬 A、B，保留正式融合規則")
+    modes_group = parser.add_mutually_exclusive_group()
+    modes_group.add_argument("--demo", action="store_true", help="模擬 A、B，保留正式融合規則")
+    modes_group.add_argument("--text-only", action="store_true", help="使用真實文字模型和融合規則，語音採用固定情境")
     parser.add_argument("--port", type=int, default=7860)
     args = parser.parse_args()
     if args.demo:
         os.environ.update(MOCK_ASR="1", MOCK_TEXT="1", MOCK_FUSION="0")
+    elif args.text_only:
+        os.environ.update(MOCK_ASR="1", MOCK_TEXT="0", MOCK_FUSION="0")
     build_app().launch(server_name="127.0.0.1", server_port=args.port, share=False,
                        show_api=False, max_file_size="30mb", enable_monitoring=False)
 

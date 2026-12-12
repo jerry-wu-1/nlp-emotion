@@ -1,0 +1,95 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1600" height="900" viewBox="0 0 1600 900" role="img" aria-labelledby="title description" xml:lang="zh-TW">
+  <title id="title">聲情對照｜雙模態情緒分析的實驗設計</title>
+  <desc id="description">實驗一將同一批 60 句中文用兩個文字模型、兩種輸入字體做四組比較，共 240 次預測。實驗二將固定使用 XLM-RoBERTa 與簡體輸入，待收齊 40 段錄音後，比較兩個融合門檻。</desc>
+  <g font-family="Microsoft JhengHei, PingFang TC, Noto Sans CJK TC, Noto Sans TC, sans-serif" fill="#163B3B">
+    <g id="heading">
+      <rect x="40" y="28" width="1520" height="118" rx="20" fill="#113E3D"/>
+      <text x="78" y="102" font-size="46" font-weight="700" fill="#FFFFFF">雙模態情緒分析的實驗設計</text>
+      <path d="M730 57 V117" stroke="#5E938C" stroke-width="2"/>
+      <text x="770" y="80" font-size="26" font-weight="700" fill="#99E4CE">聲情對照</text>
+      <text x="770" y="118" font-size="24" fill="#F1FAF7">先選擇文字模型，再比較融合語氣與文字時的兩個門檻。</text>
+    </g>
+    <g id="text-study">
+      <rect x="41" y="171" width="734" height="700" rx="20" fill="#FFFFFF" stroke="#C7DEDA" stroke-width="2"/>
+      <g id="text-study-heading">
+        <text x="75" y="231" font-size="34" fill="#097662" font-weight="700">01</text>
+        <text x="141" y="231" font-size="34" font-weight="700">比較文字模型與繁簡輸入</text>
+        <rect x="620" y="193" width="121" height="48" rx="24" fill="#DDF5EA"/>
+        <text x="680" y="225" text-anchor="middle" font-size="23" font-weight="700" fill="#12684F">已完成</text>
+        <path d="M75 263 H741" stroke="#D2E5E1" stroke-width="2"/>
+      </g>
+      <g id="text-data">
+        <text x="75" y="325" font-size="37" font-weight="700">60 句自編測試句</text>
+        <text x="75" y="369" font-size="25" fill="#415A60">正面、中立、負面各 20 句，每組測試相同的句子。</text>
+      </g>
+      <g id="text-factor-matrix">
+        <rect x="75" y="402" width="666" height="186" rx="12" fill="#F0F7F5"/>
+        <rect x="551" y="526" width="190" height="62" rx="10" fill="#0D7563"/>
+        <path d="M75 464 H741 M75 526 H741 M361 402 V588 M551 402 V588" fill="none" stroke="#C6DDDA" stroke-width="2"/>
+        <g font-size="23" font-weight="700" fill="#3C635E">
+          <text x="95" y="441">模型／答對題數</text>
+          <text x="456" y="441" text-anchor="middle">繁體輸入</text>
+          <text x="646" y="441" text-anchor="middle">簡體輸入</text>
+        </g>
+        <g font-size="25" font-weight="700">
+          <text x="95" y="503">DistilBERT</text>
+          <text x="95" y="565">XLM-RoBERTa</text>
+        </g>
+        <g font-size="26" text-anchor="middle">
+          <text x="456" y="504">35 / 60</text>
+          <text x="646" y="504">34 / 60</text>
+          <text x="456" y="566">54 / 60</text>
+          <text x="646" y="566" fill="#FFFFFF" font-weight="700">55 / 60</text>
+        </g>
+      </g>
+      <g id="text-measures">
+        <text x="75" y="643" font-size="27" font-weight="700" fill="#12684F">2 個模型 × 2 種輸入 × 60 句 ＝ 240 次預測</text>
+        <text x="75" y="689" font-size="25" fill="#415A60">四組各自計算準確率與 Macro-F1。</text>
+      </g>
+      <g id="text-decision">
+        <rect x="75" y="727" width="666" height="113" rx="14" fill="#E1F5EF"/>
+        <text x="98" y="772" font-weight="700" font-size="27" fill="#105F52">實驗二固定用 XLM-RoBERTa 與簡體輸入</text>
+        <text x="98" y="814" font-size="23" fill="#304F50">這批測試句中，簡體比繁體多答對 1 題。</text>
+      </g>
+    </g>
+    <g id="fusion-study">
+      <rect x="825" y="171" width="734" height="700" rx="20" fill="#FFFFFF" stroke="#C7DEDA" stroke-width="2"/>
+      <g id="fusion-study-heading">
+        <text x="859" y="231" font-size="34" fill="#097662" font-weight="700">02</text>
+        <text x="925" y="231" font-size="34" font-weight="700">比較兩個融合門檻</text>
+        <rect x="1338" y="193" width="187" height="48" rx="24" fill="#FCECD7"/>
+        <text x="1431" y="225" text-anchor="middle" font-size="23" font-weight="700" fill="#8A450B">待收齊錄音</text>
+        <path d="M859 263 H1525" stroke="#D2E5E1" stroke-width="2"/>
+      </g>
+      <g id="recording-plan">
+        <text x="859" y="325" font-size="37" font-weight="700">預計收集 40 段錄音</text>
+        <text x="859" y="369" font-size="25" fill="#415A60">4 位組員，每人錄 9 段話與 1 段安靜環境音。</text>
+      </g>
+      <g id="threshold-comparison">
+        <rect x="859" y="402" width="666" height="68" rx="12" fill="#E6F2F3"/>
+        <text x="1192" y="445" text-anchor="middle" font-size="25" font-weight="700">兩組共用相同的語氣標籤與文字分數</text>
+        <path d="M1192 470 V490 M1017 512 V490 H1367 V512" fill="none" stroke="#448780" stroke-width="3"/>
+        <path d="M1009 506 L1017 518 L1025 506 Z M1359 506 L1367 518 L1375 506 Z" fill="#448780"/>
+        <rect x="859" y="519" width="316" height="69" rx="12" fill="#1A5960"/>
+        <rect x="1209" y="519" width="316" height="69" rx="12" fill="#1A5960"/>
+        <g fill="#FFFFFF" font-weight="700" font-size="27" text-anchor="middle">
+          <text x="1017" y="563">文字門檻 0.60</text>
+          <text x="1367" y="563">文字門檻 0.70</text>
+        </g>
+        <text x="859" y="634" font-size="24" fill="#415A60">文字最高分低於門檻時，融合規則暫按中立處理。</text>
+        <text x="859" y="682" font-size="24" fill="#415A60">四類判讀為一致、中立、衝突、無法判讀。</text>
+      </g>
+      <g id="fusion-measures">
+        <rect x="859" y="727" width="666" height="113" rx="14" fill="#EAF3F5"/>
+        <text x="882" y="772" font-size="24" font-weight="700" fill="#1A5960">各 36 段</text>
+        <text x="1019" y="772" font-size="24">語氣極性與逐字稿極性的準確率（排除靜音）</text>
+        <text x="882" y="814" font-size="24" font-weight="700" fill="#1A5960">各 40 段</text>
+        <text x="1019" y="814" font-size="24">四類融合準確率與混淆矩陣（含靜音）</text>
+      </g>
+    </g>
+    <g id="selection-to-fusion">
+      <circle cx="800" cy="783" r="30" fill="#FFFFFF" stroke="#C7DEDA" stroke-width="2"/>
+      <path d="M785 783 H814 M804 772 L815 783 L804 794" stroke="#12684F" stroke-width="4" fill="none" stroke-linecap="round" stroke-linejoin="round"/>
+    </g>
+  </g>
+</svg>
