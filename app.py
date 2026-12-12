@@ -2,10 +2,13 @@
 from __future__ import annotations
 
 import argparse
+from collections import Counter
 import os
 from html import escape
 from pathlib import Path
 
+from src.asr_sensevoice import TAG
+from src.contracts import SPEECH_EMOTIONS
 from src.pipeline import analyze, analyze_text, modes
 
 ROOT = Path(__file__).resolve().parent
@@ -43,6 +46,47 @@ def details(pre, sent, asr=None):
     return html + '<div class="small">百分比為文字分類分數，無法代表反諷機率。</div></div>'
 
 
+def render_speech_evidence(asr, *, simulated=False, speech_polarity=None):
+    """顯示 SenseVoice 的原始情緒標籤和彙整依據，不捏造語音信心分數。"""
+    raw = asr.get("raw_output") or ""
+    emotions = [tag for tag in TAG.findall(raw)
+                if tag in SPEECH_EMOTIONS and tag != "UNKNOWN"]
+    counts = Counter(emotions)
+    selected = str(asr.get("speech_emotion") or "UNKNOWN").upper()
+    chips = "".join(
+        f'<span class="speech-chip">{esc(TONE.get(tag, tag))} · {esc(tag)} ×{n}</span>'
+        for tag, n in counts.items()
+    ) or '<span class="small">無情緒標籤</span>'
+    if asr.get("error"):
+        explanation = "語音分析未完成，無法提供情緒判斷依據。"
+    elif not emotions:
+        explanation = "模型沒有回傳可用的情緒標籤，因此無法判讀。"
+    elif all(tag == "NEUTRAL" for tag in emotions):
+        explanation = "所有情緒標籤都是中立，結果為 NEUTRAL。"
+    elif len(emotions) == 1:
+        explanation = "只有一個有效情緒標籤，直接採用該類別。"
+    else:
+        explanation = "本組彙整規則：優先比較非中立標籤的出現次數；同票取最早出現的標籤。"
+    events = "、".join(esc(event) for event in asr.get("events", [])) or "無"
+    polarity_note = (f'<div class="small">融合時使用的語音方向：{esc(NAMES.get(speech_polarity, "無法判讀"))}</div>'
+                     if speech_polarity else "")
+    mock_notice = ('<div class="small">目前是固定模擬標籤，非真實錄音推論。</div>'
+                   if simulated else "")
+    return (
+        '<div class="result speech-evidence">'
+        '<div class="eyebrow">語音模型 · SenseVoiceSmall</div>'
+        f'<div class="speech-title">語音判斷：{esc(TONE.get(selected, "無法辨識"))} · {esc(selected)}</div>'
+        '<div class="small">模型輸出的情緒標籤（出現次數，不是機率）：</div>'
+        f'<div class="speech-chips">{chips}</div>'
+        f'<div class="small">{esc(explanation)}</div>'
+        f'{polarity_note}'
+        f'<div class="small">其他聲音事件（不參與情緒投票）：{events}</div>'
+        '<div class="small">目前的 FunASR 輸出沒有情緒機率分數；'
+        '標籤次數不能當成信心百分比。下方的百分比只屬於文字模型。</div>'
+        f'{mock_notice}</div>'
+    )
+
+
 def render_audio(path):
     payload = analyze(path)
     a, b, pre, f, t = (payload[k] for k in ("asr", "text_sentiment", "text_pre", "fusion", "timing_ms"))
@@ -52,6 +96,8 @@ def render_audio(path):
     marker = "warn" if f["verdict"] in ("CONFLICT", "UNDETERMINED") else ""
     html = (f'<div class="result decision {marker}"><div class="eyebrow">判讀結果　{esc(f["rule_id"])}</div>'
             f'<div class="verdict">{esc(f["verdict_zh"])}</div><div>{esc(note)}</div></div>')
+    html += render_speech_evidence(a, simulated=payload["mode"]["asr"] == "mock",
+                                   speech_polarity=f["speech_polarity"])
     html += details(pre, b, a)
     timing = (f'共 {t["total"]:,} ms　·　語音 {t["asr"]:,}　文字 {t["text"]:,}　融合 {t["fusion"]:,} ms')
     # 避免傳回伺服器路徑、例外細節或下載資訊。
