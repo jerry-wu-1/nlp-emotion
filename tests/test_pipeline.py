@@ -39,6 +39,21 @@ class PipelineTest(unittest.TestCase):
         self.assertEqual(out["mode"]["text"], "real")
         self.assertEqual(out["fusion"]["rule_id"], "R1")
 
+    @patch.dict(os.environ, EMOTION2VEC_ENABLED="1", EMOTION2VEC_FUSION="consensus",
+                MOCK_ASR="0", MOCK_TEXT="1", MOCK_FUSION="0")
+    def test_emotion2vec_disagreement_abstains_without_changing_baseline(self):
+        from src.emotion2vec_plus import empty_result
+        with patch("src.asr_sensevoice.transcribe", return_value=c.MOCK_ASR["happy"]), \
+             patch("src.emotion2vec_plus.predict") as predict:
+            ev = empty_result()
+            ev.update({"label": "SAD", "top_score": 0.8,
+                       "scores": [{"label": "SAD", "score": 0.8, "raw_label": "sad"}]})
+            predict.return_value = ev
+            output = analyze("voice.wav")
+        self.assertEqual(output["fusion"]["rule_id"], "R1")
+        self.assertEqual(output["emotion2vec"]["agreement"], "disagree")
+        self.assertEqual(output["fusion_dual"]["rule_id"], "R0")
+
     def test_empty_and_silence(self):
         pre, scores = analyze_text("   ", mock=True)
         self.assertTrue(pre["is_empty"])
