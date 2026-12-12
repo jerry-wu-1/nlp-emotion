@@ -143,7 +143,9 @@ def render_emotion2vec_evidence(payload):
         return ""
     if ev.get("error"):
         return ('<div class="result extra-evidence"><div class="eyebrow">emotion2vec+ 補充情緒模型</div>'
-                '<div class="small">第二模型分析失敗，仍保留原本 SenseVoice 與文字融合結果。</div></div>')
+                f'<div class="small">{esc(ev["error"])}</div>'
+                '<div class="small">原本 SenseVoice 與文字融合結果仍保留，'
+                '可從啟動程式的 PowerShell 查看詳細錯誤。</div></div>')
     tone = ev.get("label", "UNKNOWN")
     top = ev.get("top_score")
     label = f'{TONE.get(tone, "無法辨識")} · {tone}'
@@ -179,14 +181,18 @@ def render_audio(path):
     if a["language"] not in ("zh", "yue", "nospeech", "unknown"):
         note += " 本次語言不在中文測試範圍，分數僅供參考。"
     marker = "warn" if f["verdict"] in ("CONFLICT", "UNDETERMINED") else ""
+    # Keep the final decision prominent; display model details in compact two-column cards.
     html = (f'<div class="result decision {marker}"><div class="eyebrow">判讀結果　{esc(f["rule_id"])}</div>'
             f'<div class="verdict">{esc(f["verdict_zh"])}</div><div>{esc(note)}</div></div>')
+    html += '<div class="analysis-grid analysis-results">'
     html += details(pre, b, a)
-    # 保留原本判讀與文字百分比的位置，新增統計資訊放在最下方。
     html += render_speech_evidence(a, simulated=payload["mode"]["asr"] == "mock",
                                    speech_polarity=payload["fusion"]["speech_polarity"])
     html += render_emotion2vec_evidence(payload)
+    html += '</div>'
+    html += '<div class="analysis-grid analysis-observations">'
     html += render_extra_evidence(path, a, pre["text_tw"], simulated=payload["mode"]["asr"] == "mock")
+    html += '</div>'
     timing = (f'共 {t["total"]:,} ms　·　語音 {t["asr"]:,}　文字 {t["text"]:,}　'
               f'融合與附加模型 {t["fusion"]:,} ms')
     # 避免傳回伺服器路徑、例外細節或下載資訊。
