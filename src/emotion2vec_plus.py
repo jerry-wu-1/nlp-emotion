@@ -10,7 +10,7 @@ import time
 import wave
 from pathlib import Path
 
-from .asr_sensevoice import SAMPLE_RATE, AudioSource
+from .asr_sensevoice import SAMPLE_RATE, AudioSource, _model_source
 
 _LOG = logging.getLogger(__name__)
 _LOCK = threading.RLock()
@@ -57,7 +57,9 @@ def get_model():
     """同一程序中快取模型；預設 CPU 避免佔滿 SenseVoice 的 8GB GPU。"""
     global _MODEL, _MODEL_KEY
     with _LOCK:
-        key = _settings()
+        model_id, device = _settings()
+        # 本機權重路徑僅供載入，回傳給網頁的仍是模型名稱。
+        key = (_model_source("EMOTION2VEC_MODEL_DIR", model_id), device)
         if _MODEL is None or key != _MODEL_KEY:
             from funasr import AutoModel
             model = AutoModel(model=key[0], device=key[1], disable_update=True)

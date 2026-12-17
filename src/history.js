@@ -7,7 +7,7 @@
     const snapshot = document.createElement("template");
     snapshot.innerHTML = rendered + page.panels;
     const decision = snapshot.content.querySelector(".decision:not(.idle)");
-    const panels = snapshot.content.querySelectorAll(".analysis-grid");
+    const panels = snapshot.content.querySelectorAll(".fusion-compare, .analysis-grid");
     if (!log || !decision || !panels.length || !timing) return [];
 
     const list = log.querySelector(".history-list");
@@ -32,7 +32,11 @@
         const voiceLabel = get(voice, ".prediction");
         const top = get(voice, ".bar b");
         return {
-            "最終判讀": get(result, ".verdict"),
+            "目前規則判讀": get(result, ".verdict"),
+            "原版規則": get(view, '[data-model="rule"] .relation'),
+            "F 基礎 MLP": get(view, '[data-model="F"] .relation'),
+            "I 雙分支 MLP": get(view, '[data-model="I"] .relation'),
+            "L19 線性分類": get(view, '[data-model="L19"] .relation'),
             "融合規則": get(result, ".rule"),
             "逐字稿": get(result, ".quote"),
             "融合模式": result.dataset.strategy || "原始模式",
@@ -62,6 +66,7 @@
         const body = table.createTBody();
         const [a, b] = entries.map(readEntry);
         for (const label of Object.keys(a)) {
+            if (a[label] === "—" && b[label] === "—") continue;
             const row = body.insertRow();
             if (a[label] !== b[label]) row.className = "comparison-different";
             const header = element("th", "", label);

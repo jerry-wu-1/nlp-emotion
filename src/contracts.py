@@ -8,7 +8,11 @@ POLARITIES = ["positive", "neutral", "negative", "unknown"]
 VERDICTS = ["CONSISTENT", "NEUTRAL_FLAT", "CONFLICT", "UNDETERMINED"]
 
 
-class ASRResult(TypedDict):
+class _OptionalASRFields(TypedDict, total=False):
+    emotion_scores: dict[str, float]
+
+
+class ASRResult(_OptionalASRFields):
     audio_path: str
     language: str
     speech_emotion: str
@@ -61,6 +65,7 @@ class _OptionalResults(TypedDict, total=False):
     emotion2vec: dict
     fusion_dual: FusionResult
     weighted: WeightedResult
+    learned: dict
 
 
 class PipelineResult(_OptionalResults):

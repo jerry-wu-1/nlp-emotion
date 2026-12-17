@@ -194,13 +194,36 @@ FunASR 預設從 ModelScope 下載 `SenseVoiceSmall` 與 `FSMN-VAD`。若在台�
 
 ### 步驟 5：啟動網頁系統
 
-#### 基本完整模式（SenseVoiceSmall + XLM-RoBERTa + R0～R4）
+#### 深度學習版｜原版規則、F、I、L19 同時比較
+
+在專案目錄使用本機已快取的 SenseVoiceSmall、FSMN-VAD、emotion2vec+ base 與 XLM-RoBERTa 啟動。
+
+```powershell
+.\.venv\Scripts\python.exe app.py --offline
+```
+
+開啟 [本機網頁](http://127.0.0.1:7860)，上傳或錄製 **30 秒內**的短句，按「開始分析」。同一份語音和文字結果會產生四欄判讀。手動加權只改變上方判讀，方便與固定的四欄對照。
+
+| 方法 | 如何判讀聲文關係 |
+| --- | --- |
+| 原版規則 | 使用 SenseVoice 語氣標籤和文字分類，保留 0.60 門檻與 R0～R4。 |
+| F | 以 11 維分數輸入基礎 MLP（11 → 32 → 3）。 |
+| I | 語音與文字各自編碼，再加入 8 個聲文交互特徵，經 MLP 分類。輔助任務只用於訓練。 |
+| L19 | 以相同的 11 維分數加上 8 個交互特徵做線性分類。 |
+
+11 個輸入包含兩個語音模型各自的正面、中立、負面與未分配分數，以及文字的三類分數。SenseVoice 直接讀取選擇情緒標籤前的分數。8 個交互特徵是各語音模型正負分數與文字正負分數的兩兩乘積。模型取最高分類別，分數代表本句的分類結果，無法據此比較整體準確率。
+
+網頁固定使用第三階段第 1 輪、種子 11、完整反比加權、依早停組 Macro-F1 選出的回合（F 26、I 17、L19 16），每個方法各一份權重。推論程式見 [dl_fusion.py](src/dl_fusion.py)，[權重](src/phase3_weights.json) 含原始檔雜湊及回合。這是單一組合的示範，整體表現仍以多輪實驗為準。
+
+超過 30 秒時，emotion2vec+ 只取前 30 秒，網站保留原版規則並暫停三個模型的比較。缺少必要分數、模型版本不符或模擬模式時也不會補造結果。比較需要 `TEXT_MODEL=xlmr`、`TEXT_SCRIPT=cn` 與 `EMOTION2VEC_MODEL=base`，這些都是預設值。若使用自訂快取目錄，可指定 `ASR_MODEL_DIR`、`VAD_MODEL_DIR` 與 `EMOTION2VEC_MODEL_DIR`。
+
+#### 一般啟動（缺少快取時可能下載基礎模型）
 
 ```powershell
 .\.venv\Scripts\python.exe app.py
 ```
 
-#### 啟用 `emotion2vec+` 第二語音模型（比較／共識／網頁加權滑桿）
+#### 手動指定語音模型設定（比較／共識／網頁加權滑桿）
 
 ```powershell
 $env:MOCK_ASR = "0"
@@ -214,7 +237,7 @@ $env:EMOTION2VEC_FUSION = "compare"   # 預設 compare；改為 consensus 可測
 啟動後開啟 [http://127.0.0.1:7860](http://127.0.0.1:7860)，確認右上角顯示「**實際模型**」即可錄音或上傳音檔測試（可先用 [SenseVoice 官方中文範例](https://huggingface.co/FunAudioLLM/SenseVoiceSmall/blob/main/example/zh.mp3) 測試，預期逐字稿為「開放時間早上9點至下午5點。」與 `NEUTRAL`）。
 
 - 放在 `data/demo_samples/` 的 WAV、MP3、WEBM 最多會有 6 段顯示於網頁「示範音檔」區，請只放入已取得授權的音檔。
-- 若希望每次重開終端機自動啟用 `emotion2vec+`，可執行 `[Environment]::SetEnvironmentVariable("EMOTION2VEC_ENABLED", "1", "User")` 寫入永久環境變數。
+- 使用 `app.py` 啟動真實語音模式時預設啟用 `emotion2vec+`。若只需原版規則，可在啟動前設定 `$env:EMOTION2VEC_ENABLED = "0"`。
 
 ---
 
@@ -268,7 +291,7 @@ $env:MOCK_ASR = "0"; $env:MOCK_TEXT = "0"; $env:MOCK_FUSION = "0"
 |---|---|---|
 | `ASR_DEVICE` | `auto` | 語音推論裝置：`auto`（優先 CUDA）、`cpu`、`cuda`、`cuda:0` |
 | `ASR_MODEL_DIR`、`VAD_MODEL_DIR` | 留空 | 指定本機 `SenseVoiceSmall` 與 `fsmn-vad` 資料夾（Windows 須為純英文路徑） |
-| `EMOTION2VEC_ENABLED` | `0` | 設為 `1` 啟用 `emotion2vec+` 第二語音模型（僅真實語音模式有效，限前 30 秒） |
+| `EMOTION2VEC_ENABLED` | `app.py` 真實模式為 `1`，批次評測為 `0` | 設為 `1` 啟用 `emotion2vec+` 第二語音模型（僅真實語音模式有效，限前 30 秒） |
 | `EMOTION2VEC_MODEL` | `base` | `base`（建議，較省資源）或 `large` |
 | `EMOTION2VEC_DEVICE` | `cpu` | `cpu`（預設避免佔滿顯存）、`auto`、`cuda`、`cuda:0` |
 | `EMOTION2VEC_FUSION` | `compare` | `compare`（不改原判讀，僅對照）或 `consensus`（兩語音方向不同時保守判 R0） |
@@ -283,5 +306,5 @@ PowerShell 暫時設定範例為 `$env:TEXT_MODEL = "xlmr"`，macOS / Linux 為 
 ## 五、課堂臨時對外分享與隱私授權
 
 - **對外分享（選用）**：預設僅監聽本機 `127.0.0.1`。課堂展示需要臨時公開網址時，可手動執行 `python scripts/run_public.py --provider gradio`，或設定 `NGROK_AUTHTOKEN` 後執行 `python scripts/run_public.py`（可附加 `--demo`）。啟動時須設定一次性展示密碼（帳號 `demo`），結束後按 `Ctrl+C` 關閉通道。
-- **隱私與版本控制**：請勿將個人帳密、模型權重、未獲授權的錄音、學號或個人心得提交至 Git（`.gitignore` 已預設忽略 `.venv/`、`models/`、`*.wav`、`eval/results/` 等）。
-- **第三方模型授權**：本專案不包含模型權重，使用條款請參見 [SenseVoice](https://github.com/QwenAudio/SenseVoice)、[emotion2vec](https://github.com/ddlBoJack/emotion2vec)、[DistilBERT](https://huggingface.co/lxyuan/distilbert-base-multilingual-cased-sentiments-student) 與 [XLM-RoBERTa](https://huggingface.co/cardiffnlp/twitter-xlm-roberta-base-sentiment)。
+- **隱私與版本控制**　請勿將個人帳密、第三方模型權重、未獲授權的錄音、學號或個人心得提交至 Git（`.gitignore` 已預設忽略 `.venv/`、`models/`、`*.wav`、`eval/results/` 等）。
+- **第三方模型授權**　此分支只附本組訓練的 F、I、L19 融合推論權重。第三方基礎模型的使用條款請參見 [SenseVoice](https://github.com/QwenAudio/SenseVoice)、[emotion2vec](https://github.com/ddlBoJack/emotion2vec)、[DistilBERT](https://huggingface.co/lxyuan/distilbert-base-multilingual-cased-sentiments-student) 與 [XLM-RoBERTa](https://huggingface.co/cardiffnlp/twitter-xlm-roberta-base-sentiment)。

@@ -1,6 +1,7 @@
 """語音模組。只有辨識非靜音音檔時才載入 FunASR 和 PyTorch。"""
 from __future__ import annotations
 
+import json
 import logging
 import os
 import re
@@ -10,8 +11,9 @@ import threading
 import time
 import wave
 from collections import Counter
+from contextlib import contextmanager, nullcontext
 from dataclasses import dataclass
-from functools import cached_property
+from functools import cached_property, lru_cache
 from pathlib import Path
 
 from .contracts import ASRResult, SPEECH_EMOTIONS
@@ -26,6 +28,8 @@ EVENTS = {"Speech", "BGM", "Applause", "Laughter", "Cry", "Sneeze", "Breath", "C
 _model = None
 _lock = threading.RLock()
 _log = logging.getLogger(__name__)
+_SCORE_TAGS = ("HAPPY", "SAD", "ANGRY", "NEUTRAL", "FEARFUL", "DISGUSTED",
+               "SURPRISED", "OTHER", "EMO_UNKNOWN")
 
 
 class AudioInputError(ValueError):
@@ -178,7 +182,75 @@ def merge_results(results) -> dict:
     return parse_output("\n".join(r["text"] for r in results))
 
 
-def transcribe(audio_path: str | AudioSource) -> ASRResult:
+@lru_cache(maxsize=1)
+def _file_emotion_ids(directory):
+    vocab = json.loads((Path(directory) / "tokens.json").read_text(encoding="utf-8"))
+    return len(vocab), [vocab.index(f"<|{tag}|>") for tag in _SCORE_TAGS]
+
+
+def _emotion_ids(model):
+    """優先使用目前模型的詞表，避免不同版本共用寫死的 token 編號。"""
+    kwargs = getattr(model, "kwargs", {})
+    sp = getattr(kwargs.get("tokenizer"), "sp", None)
+    if sp is not None:
+        tokens = [f"<|{tag}|>" for tag in _SCORE_TAGS]
+        ids = [sp.piece_to_id(token) for token in tokens]
+        # 不存在的詞可能都映射成同一個 unk ID。
+        if [sp.id_to_piece(i) for i in ids] != tokens:
+            raise ValueError("SenseVoice 缺少情緒標籤")
+        return sp.get_piece_size(), ids
+    folder = (getattr(model, "model_path", None) or kwargs.get("model_path")
+              or os.getenv("ASR_MODEL_DIR"))
+    if not folder:
+        raise ValueError("找不到 SenseVoice 詞表")
+    return _file_emotion_ids(folder)
+
+
+@contextmanager
+def _observe_emotions(model):
+    """僅在該次 generate 期間觀察 CTC；失敗仍保留原本轉錄及規則判讀。"""
+    scores, rows = {}, []
+
+    def observe(_layer, _args, output):
+        if rows is None:
+            return
+        try:
+            # 第 2 個位置是情緒。只複製該位置，不留完整語音張量。
+            rows.append(output[:, 1, :].detach().float().cpu().clone())
+        except Exception:
+            rows.append(None)
+
+    try:
+        size, ids = _emotion_ids(model)
+        handle = model.model.ctc.ctc_lo.register_forward_hook(observe)
+    except Exception:
+        _log.warning("無法取得 SenseVoice 情緒輸出層或詞表")
+        yield scores
+        return
+    try:
+        yield scores
+    finally:
+        try:
+            handle.remove()
+        except Exception:
+            _log.warning("無法移除 SenseVoice 取分 hook，停用該次觀察器")
+            rows = None
+    if not rows:
+        return
+    try:
+        import torch
+        logits = torch.cat(rows, dim=0)
+        if logits.shape[1] != size:
+            raise ValueError("輸出維度與詞表不一致")
+        # 和訓練特徵完全相同：先對完整詞表計算，再取九類並平均所有片段。
+        values = logits.double().softmax(-1)[:, ids].mean(0)
+        if torch.isfinite(values).all():
+            scores.update(zip(_SCORE_TAGS, values.tolist()))
+    except Exception:
+        _log.warning("SenseVoice 分段分數不可用")
+
+
+def transcribe(audio_path: str | AudioSource, *, collect_scores: bool = False) -> ASRResult:
     """供 pipeline 呼叫。靜音屬正常輸入，解碼或推論失敗才設定 error。"""
     started = time.perf_counter()
     result: ASRResult = {
@@ -204,12 +276,16 @@ def transcribe(audio_path: str | AudioSource) -> ASRResult:
             return result
         # FunASR 會維護推論參數。共用一個模型時，將多位使用者的請求依序處理。
         with _lock:
-            results = get_model().generate(
-                # 隔離第三方模型可能對輸入的原地修改，保留原始波形給其他分析。
-                input=samples.copy(), cache={}, language="auto", use_itn=True,
-                batch_size_s=60, merge_vad=True, merge_length_s=15,
-            )
+            model = get_model()
+            with _observe_emotions(model) if collect_scores else nullcontext() as scores:
+                results = model.generate(
+                    # 隔離第三方模型可能對輸入的原地修改，保留原始波形給其他分析。
+                    input=samples.copy(), cache={}, language="auto", use_itn=True,
+                    batch_size_s=60, merge_vad=True, merge_length_s=15,
+                )
         result.update(merge_results(results))
+        if scores and result["text"]:
+            result["emotion_scores"] = scores
     except AudioInputError as exc:
         result["error"] = str(exc)
     except Exception as exc:

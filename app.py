@@ -14,6 +14,7 @@ from src.contracts import SPEECH_EMOTIONS
 from src.explain_features import text_clues, extract_acoustic_features
 from src.evaluation_ui import render_evaluation
 from src.fusion import weight_sweep, weighted_fusion
+from src.fusion_comparison import render_comparison
 from src.pipeline import analyze, analyze_text, modes
 
 ROOT = Path(__file__).resolve().parent
@@ -247,7 +248,7 @@ def _decision_head(payload, *, template=False):
         f'data-analyzed="{int(not a["error"])}" data-strategy="{mode}" data-weight="{weight}" data-weighted="{esc(summary)}" '
         f'data-speech="{NAMES.get(f["speech_polarity"], "—")}" '
         f'data-text="{NAMES.get(b["label"], "—") if not (pre["is_empty"] or b["error"]) else "—"}">'
-        f'<h2>融合判讀 <span class="rule">{esc(f["rule_id"])}</span>'
+        f'<h2>規則判讀 <span class="rule">{esc(f["rule_id"])}</span>'
         f'<span class="caption">{badge}</span></h2>'
         f'<div class="verdict">{esc(f["verdict_zh"])}</div><div>{esc(note)}</div>{detail}'
     )
@@ -285,8 +286,10 @@ def render_dashboard(path, strategy=None, sense_percent=40, *, previews=None):
         payload.pop("weighted")
         payload.pop("fusion_dual")
     else:
-        payload = (analyze(source) if strategy is None else
-                   analyze(source, strategy=strategy, sense_weight=sense_percent / 100))
+        options = {"compare_models": True} if modes()["asr"] == "real" else {}
+        if strategy is not None:
+            options.update(strategy=strategy, sense_weight=sense_percent / 100)
+        payload = analyze(source, **options)
     a, b, pre, t = (payload[k] for k in ("asr", "text_sentiment", "text_pre", "timing_ms"))
     f = payload.get("fusion_dual", payload["fusion"])
     transcript = pre["text_tw"]
@@ -313,8 +316,9 @@ def render_dashboard(path, strategy=None, sense_percent=40, *, previews=None):
     before_features = time.perf_counter()
     features = render_extra_evidence(source, a, transcript, simulated=simulated)
     features_ms = round((time.perf_counter() - before_features) * 1000)
+    comparison = render_comparison(payload["fusion"], payload.get("learned")) if not simulated else ""
     panels = (
-        '<div class="analysis-grid analysis-results">'
+        comparison + '<div class="analysis-grid analysis-results">'
         + render_speech_evidence(a, simulated=simulated, speech_polarity=payload["fusion"]["speech_polarity"])
         + voice + render_text_evidence(pre, b)
         + '</div><div class="analysis-grid analysis-observations">'
@@ -326,6 +330,8 @@ def render_dashboard(path, strategy=None, sense_percent=40, *, previews=None):
               f'推論流程 {t["total"]:,} ms　·　語音辨識（含解碼） {t["asr"]:,} ms　'
               f'文字 {t["text"]:,} ms　emotion2vec+ {t["emotion2vec"]:,} ms　'
               f'規則融合 {t["fusion"]:,} ms')
+    if "learned" in t:
+        timing += f'　融合模型 {t["learned"]:,} ms'
     # 避免傳回伺服器路徑、例外細節或下載資訊。
     meta = {"模式": payload["mode"], "語言": a["language"], "事件": a["events"],
             "音訊長度（秒）": a["duration_sec"], "原始輸出": a["raw_output"],
@@ -338,6 +344,9 @@ def render_dashboard(path, strategy=None, sense_percent=40, *, previews=None):
         meta["原本的 SenseVoice 融合結果"] = payload["fusion"]
     if "weighted" in payload:
         meta["語音加權"] = payload["weighted"]
+    if "learned" in payload:
+        meta["融合模型比較"] = payload["learned"]
+        meta["原版規則"] = payload["fusion"]
     return decision, panels, timing, meta
 
 
@@ -353,8 +362,9 @@ def render_text(text):
 
 
 def empty_dashboard():
-    decision = ('<section class="decision idle"><h2>融合判讀</h2>'
-                '<div class="verdict">等待分析</div></section>')
+    decision = ('<section class="decision idle"><h2>規則判讀</h2>'
+                '<div class="verdict">等待分析</div>'
+                '<div>使用 30 秒內的短句，即可比較原版規則與 F、I、L19。</div></section>')
     panels = (
         '<div class="analysis-grid analysis-results">'
         '<section class="result">' + heading("speech", "SenseVoiceSmall", "語音標籤") + '</section>'
@@ -385,11 +395,12 @@ def build_app():
     theme = gr.themes.Soft(primary_hue="teal", neutral_hue="slate",
                            font=["Arial", "PingFang TC", "Microsoft JhengHei", "sans-serif"],
                            font_mono=["Consolas", "monospace"])
-    css = [str(ROOT / "src" / filename) for filename in ("style.css", "comparison.css", "experiments.css", "sweep.css")]
+    css = [str(ROOT / "src" / filename) for filename in
+           ("style.css", "comparison.css", "experiments.css", "sweep.css", "fusion_comparison.css")]
     with gr.Blocks(title="聲情對照｜雙模態情緒分析", analytics_enabled=False, theme=theme, fill_width=True,
                    css_paths=css, delete_cache=(1800, 3600)) as demo:
         gr.HTML(f"""<header class="mast">{icon("speech")}<h1>聲情對照</h1>
-        <span class="subtitle">雙模態情緒分析</span><span class="mode">{badge}</span></header>""",
+        <span class="subtitle">語音與文字情緒分析</span><span class="mode">{badge}</span></header>""",
                 padding=False)
         with gr.Tab("語音與文字", elem_id="audio-tab"):
             with gr.Row(elem_classes="workspace"):
@@ -505,17 +516,50 @@ def build_app():
     return demo.queue(default_concurrency_limit=1, max_size=12)
 
 
+def configure_offline_models():
+    """從 ModelScope 本機快取啟動。與一般啟動共用同一份模型程式。"""
+    os.environ.update(HF_HUB_OFFLINE="1", TRANSFORMERS_OFFLINE="1", MODELSCOPE_OFFLINE="1",
+                      GRADIO_ANALYTICS_ENABLED="False", HF_HUB_DISABLE_TELEMETRY="1")
+    home = Path(os.getenv("MODELSCOPE_CACHE") or Path.home() / ".cache" / "modelscope").expanduser()
+    required = {"ASR_MODEL_DIR": "SenseVoiceSmall",
+                "VAD_MODEL_DIR": "speech_fsmn_vad_zh-cn-16k-common-pytorch"}
+    if os.getenv("EMOTION2VEC_ENABLED") == "1":
+        variant = os.getenv("EMOTION2VEC_MODEL", "base").strip().lower()
+        if variant not in ("base", "large"):
+            raise ValueError("EMOTION2VEC_MODEL 僅可為 base 或 large")
+        required["EMOTION2VEC_MODEL_DIR"] = "emotion2vec_plus_" + variant
+    for variable, name in required.items():
+        configured = os.getenv(variable, "").strip()
+        roots = (home, home / "models", home / "hub", home / "hub" / "models")
+        paths = ([Path(configured).expanduser()] if configured else
+                 [base / sub for base in roots for sub in
+                  (f"iic--{name}/snapshots/master", f"iic/{name}")])
+        local = next((p for p in paths if (p / "model.pt").is_file()), None)
+        if local is None:
+            raise ValueError(f"未找到 {name} 本機模型，請設定 {variable}。")
+        os.environ[variable] = str(local.resolve())
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     modes_group = parser.add_mutually_exclusive_group()
     modes_group.add_argument("--demo", action="store_true", help="模擬 A、B，保留正式融合規則")
     modes_group.add_argument("--text-only", action="store_true", help="使用真實文字模型和融合規則，語音採用固定情境")
+    modes_group.add_argument("--offline", action="store_true", help="只用本機快取進行真實語音分析")
     parser.add_argument("--port", type=int, default=7860)
     args = parser.parse_args()
     if args.demo:
         os.environ.update(MOCK_ASR="1", MOCK_TEXT="1", MOCK_FUSION="0")
     elif args.text_only:
         os.environ.update(MOCK_ASR="1", MOCK_TEXT="0", MOCK_FUSION="0")
+    else:
+        os.environ.setdefault("EMOTION2VEC_ENABLED", "1")
+        if args.offline:
+            os.environ.update(MOCK_ASR="0", MOCK_TEXT="0", MOCK_FUSION="0")
+            try:
+                configure_offline_models()
+            except ValueError as exc:
+                parser.error(str(exc))
     build_app().launch(server_name="127.0.0.1", server_port=args.port, share=False,
                        show_api=False, max_file_size="30mb", enable_monitoring=False)
 

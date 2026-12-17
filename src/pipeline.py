@@ -49,8 +49,26 @@ def _demo_emotion2vec(asr):
             "latency_ms": 0, "error": None}
 
 
+def _learned_comparison(mode, asr, ev, sentiment):
+    """使用同一份推論的分數，不以模擬標籤或舊的規則補足缺值。"""
+    if "mock" in mode.values():
+        return {"error": "模擬模式只展示規則。請用實際模型分析錄音，才能比較 F、I、L19。"}
+    if asr.get("error") or not (asr.get("text") or "").strip() or asr.get("language") == "nospeech":
+        return {"error": "尚未取得有效語音，請換一段清楚的短句。"}
+    if ev is None:
+        return {"error": "啟用 emotion2vec+ base 後即可比較三個模型。"}
+    if os.getenv("TEXT_SCRIPT", "cn").strip().lower() != "cn":
+        return {"error": "融合模型使用簡體輸入訓練，請設 TEXT_SCRIPT=cn 後重啟。"}
+    try:
+        from .dl_fusion import compare
+        return compare(asr, ev, sentiment)
+    except Exception:
+        log.exception("無法執行已訓練的融合模型")
+        return {"error": "融合模型無法載入或計算，請檢查推論權重與終端機訊息。"}
+
+
 def analyze(audio_path: str | AudioSource, *, strategy: str | None = None,
-            sense_weight: float = 0.4) -> c.PipelineResult:
+            sense_weight: float = 0.4, compare_models: bool = False) -> c.PipelineResult:
     """未指定策略時沿用命令列環境。網頁選擇僅影響當次請求。"""
     if strategy is None:
         legacy = os.getenv("EMOTION2VEC_FUSION", "compare").lower()
@@ -68,7 +86,9 @@ def analyze(audio_path: str | AudioSource, *, strategy: str | None = None,
             asr = c.mock_transcribe(source.path)
         else:
             from .asr_sensevoice import transcribe
-            asr = transcribe(source)
+            collect = (compare_models and "mock" not in mode.values()
+                       and os.getenv("EMOTION2VEC_ENABLED") == "1")
+            asr = transcribe(source, collect_scores=True) if collect else transcribe(source)
     except Exception as exc:
         log.exception("無法啟動語音模組")
         asr = {**c.MOCK_ASR["silence"], "raw_output": "", "duration_sec": 0.0,
@@ -136,9 +156,15 @@ def analyze(audio_path: str | AudioSource, *, strategy: str | None = None,
             info.update(fallback="emotion2vec+ 未啟用。", fallback_code="disabled")
         extra["weighted"] = info
         extra["fusion_dual"] = result if info["fallback"] else decision
+    if compare_models:
+        elapsed["learned"] = 0.0
+        extra["learned"] = timed("learned", _learned_comparison, mode, asr,
+                                 extra.get("emotion2vec"), sentiment)
     end = time.perf_counter()
     timing = {"asr": round((t1-start)*1000), "text": round((t2-t1)*1000),
               "emotion2vec": round(elapsed["emotion2vec"] * 1000),
               "fusion": round(elapsed["fusion"] * 1000), "total": round((end-start)*1000)}
+    if compare_models:
+        timing["learned"] = round(elapsed["learned"] * 1000)
     return {"asr": asr, "text_pre": pre, "text_sentiment": sentiment,
             "fusion": result, "timing_ms": timing, "mode": mode, **extra}
