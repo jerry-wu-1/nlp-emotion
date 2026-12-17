@@ -41,18 +41,29 @@ def weighted_fusion(asr: ASRResult, text_sent: TextSentiment, ev: dict | None,
                     sense_weight: float = 0.4) -> tuple[FusionResult, WeightedResult]:
     """只合併語音方向。文字的分數、信心門檻與判讀規則沿用原始流程。"""
     validate_weight(sense_weight)
-    info: WeightedResult = {"sense_weight": sense_weight, "scores": {}, "polarity": "unknown", "fallback": ""}
+    info: WeightedResult = {"sense_weight": sense_weight, "scores": {}, "polarity": "unknown",
+                            "fallback": "", "fallback_code": ""}
 
-    def fallback(reason):
-        info["fallback"] = reason
+    def fallback(code, reason):
+        info.update(fallback=reason, fallback_code=code)
         return fuse(asr, text_sent), info
 
     sense = _speech_polarity(asr)
-    if (not asr or asr.get("error") or asr.get("language") == "nospeech"
-            or not str(asr.get("text") or "").strip() or sense == "unknown"):
-        return fallback("缺少有效的 SenseVoice 語音結果。")
-    if not isinstance(ev, dict) or ev.get("error") or ev.get("enabled") is False:
-        return fallback("未取得可用的 emotion2vec+ 結果。")
+    if not asr or asr.get("error"):
+        return fallback("asr_error", "語音辨識未完成。")
+    if asr.get("language") == "nospeech" or not str(asr.get("text") or "").strip():
+        return fallback("no_speech", "沒有可用的語音。")
+    if sense == "unknown":
+        return fallback("missing_sense", "缺少有效的 SenseVoice 語音標籤。")
+    if not isinstance(ev, dict):
+        return fallback("unavailable", "未取得 emotion2vec+ 結果。")
+    if ev.get("enabled") is False:
+        return fallback("disabled", "emotion2vec+ 未啟用。")
+    if ev.get("skip_reason") == "silent_window":
+        window = "前 30 秒" if ev.get("truncated") else "分析片段"
+        return fallback("silent_window", f"{window}無有效訊號。")
+    if ev.get("error"):
+        return fallback("model_error", "emotion2vec+ 分析失敗。")
 
     # UNKNOWN 不計入分母，避免其占比改變兩個模型的實際權重。
     known = dict.fromkeys(ZH, 0.0)
@@ -65,10 +76,10 @@ def weighted_fusion(asr: ASRResult, text_sent: TextSentiment, ev: dict | None,
                     raise ValueError
                 known[direction] += value
     except (KeyError, TypeError, ValueError, OverflowError):
-        return fallback("emotion2vec+ 分數無效。")
+        return fallback("invalid_scores", "emotion2vec+ 分數無效。")
     total = sum(known.values())
     if not total:
-        return fallback("emotion2vec+ 沒有可用的已知情緒分數。")
+        return fallback("invalid_scores", "emotion2vec+ 沒有可用的已知情緒分數。")
 
     scores = {key: sense_weight * (key == sense) + (1 - sense_weight) * (value / total)
               for key, value in known.items()}
@@ -81,6 +92,12 @@ def weighted_fusion(asr: ASRResult, text_sent: TextSentiment, ev: dict | None,
     if decision["sub_type"] == "UNKNOWN_EMOTION":
         decision.update(sub_type="WEIGHTED_TIE", explanation="加權語音方向並列最高，無法判讀。")
     return decision, info
+
+
+def weight_sweep(asr: ASRResult, text_sent: TextSentiment,
+                 ev: dict | None) -> list[tuple[FusionResult, WeightedResult]]:
+    """網頁和評測共用同一批推論結果。索引即 SenseVoice 的整數百分比。"""
+    return [weighted_fusion(asr, text_sent, ev, i / 100) for i in range(101)]
 
 
 def _apply_rules(asr, text_sent, threshold, speech_polarity) -> FusionResult:

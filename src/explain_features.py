@@ -56,9 +56,12 @@ def acoustic_features(samples, transcript: str, sample_rate: int = 16000) -> dic
 
     step = int(sample_rate * 0.02)  # 20 ms
     n = wave.size // step
-    chunks = wave[:n * step].reshape(n, step) if n else wave.reshape(1, -1)
-    rms = np.sqrt(np.mean(np.square(chunks.astype(np.float64)), axis=1))
-    global_rms = float(np.sqrt(np.mean(np.square(wave.astype(np.float64)))))
+    # 完整幀與全段 RMS 共用一次平方；全段仍納入最後不足 20 ms 的取樣。
+    squares = np.square(wave, dtype=np.float64)
+    chunks = squares[:n * step].reshape(n, step) if n else squares.reshape(1, -1)
+    rms = np.sqrt(np.mean(chunks, axis=1))
+    global_rms = float(np.sqrt(np.mean(squares)))
+    del chunks, squares
     dbfs = round(20 * float(np.log10(max(global_rms, 1e-9))), 1)
 
     # 由相對能量推估活動區間，不等於 VAD 的語音切分。
@@ -88,16 +91,17 @@ def acoustic_features(samples, transcript: str, sample_rate: int = 16000) -> dic
     # 音高僅測量前 20 秒以避免長音檔在 CPU 上造成額外負擔。
     pitch_mid = pitch_span = None
     analyzed = min(round(wave.size / sample_rate, 2), 20.0)
-    if active.any() and wave.size >= sample_rate // 2:
+    segment = wave[:20 * sample_rate]
+    pitch_frames = len(segment) // step
+    if len(segment) >= sample_rate // 2 and active[:pitch_frames].any():
         try:
             import torch
             from torchaudio.functional import detect_pitch_frequency
-            segment = wave[:20 * sample_rate]
             freqs = detect_pitch_frequency(
                 torch.as_tensor(segment).unsqueeze(0), sample_rate,
                 frame_time=0.02, win_length=5, freq_low=75, freq_high=450,
             )[0].cpu().numpy()
-            usable = min(len(freqs), len(active), len(segment) // step)
+            usable = min(len(freqs), pitch_frames)
             voiced = freqs[:usable][active[:usable] & (freqs[:usable] >= 75) & (freqs[:usable] <= 450)]
             if len(voiced) >= 4:
                 pitch_mid = round(float(np.median(voiced)), 1)

@@ -64,6 +64,53 @@ class SentimentTests(unittest.TestCase):
         self.assertEqual(output["label"], "negative")
         self.assertEqual(load.return_value.call_args.kwargs, {"truncation": True, "max_length": 512})
         self.assertEqual(output["model_name"], sentiment.MODELS["xlmr"])
+        self.assertIsNone(output["truncated"])
+
+    def test_truncation_includes_special_tokens_for_both_tokenizers(self):
+        scores = {"negative": .48, "positive": .32, "neutral": .2}
+        for name in ("xlmr", "distilbert"):
+            for content_tokens in (509, 510, 511):
+                with self.subTest(name=name, content_tokens=content_tokens), \
+                     patch.object(sentiment, "get_model") as load:
+                    model = load.return_value
+                    model.return_value = [dict(label=k, score=v) for k, v in scores.items()]
+
+                    def tokenize(text, *, add_special_tokens, truncation, max_length,
+                                 return_overflowing_tokens, **kwargs):
+                        # 固定相同短句，模擬分詞後不同長度，另加起迄符號。
+                        if not truncation or not return_overflowing_tokens:
+                            return {}
+                        total = content_tokens + (2 if add_special_tokens else 0)
+                        overflow = max(0, total - max_length)
+                        if name == "xlmr":
+                            return {"overflowing_tokens": [1] * overflow}
+                        return {"overflow_to_sample_mapping": [0, 0] if overflow else [0]}
+
+                    model.tokenizer.side_effect = tokenize
+                    result = sentiment.classify("  測試  ", name)
+                    load.assert_called_once_with(sentiment.MODELS[name])
+                    model.assert_called_once_with("測試", truncation=True, max_length=512)
+                    model.tokenizer.assert_called_once()
+                    self.assertEqual(model.tokenizer.call_args.args, ("測試",))
+                    self.assertIs(result["truncated"], content_tokens > 510)
+                    self.assertIsNone(result["error"])
+                    self.assertEqual(result["scores"], scores)
+                    self.assertEqual(result["label"], "negative")
+
+    @patch.object(sentiment, "get_model")
+    def test_truncation_probe_failure_preserves_prediction(self, load):
+        model = load.return_value
+        model.return_value = [dict(label=k, score=v) for k, v in
+                              (("positive", .8), ("negative", .1), ("neutral", .1))]
+        model.tokenizer.side_effect = RuntimeError("sensitive/path")
+        output = sentiment.classify("敏感輸入", "xlmr")
+        model.assert_called_once()
+        self.assertIsNone(output["truncated"])
+        self.assertIsNone(output["error"])
+        self.assertEqual(output["label"], "positive")
+        self.assertEqual(output["scores"]["positive"], .8)
+        self.assertNotIn("sensitive/path", str(output))
+        self.assertNotIn("敏感輸入", str(output))
 
     @patch.dict(os.environ, {"TEXT_MODEL": "distilbert"})
     @patch.object(sentiment, "get_model", side_effect=RuntimeError("network unavailable"))

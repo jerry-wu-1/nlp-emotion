@@ -4,6 +4,8 @@ from __future__ import annotations
 import argparse
 from collections import Counter
 import os
+import json
+import time
 from html import escape
 from pathlib import Path
 
@@ -11,6 +13,7 @@ from src.asr_sensevoice import TAG, AudioSource
 from src.contracts import SPEECH_EMOTIONS
 from src.explain_features import text_clues, extract_acoustic_features
 from src.evaluation_ui import render_evaluation
+from src.fusion import weight_sweep, weighted_fusion
 from src.pipeline import analyze, analyze_text, modes
 
 ROOT = Path(__file__).resolve().parent
@@ -60,7 +63,7 @@ def text_model_name(model_id=""):
     return "DistilBERT" if "distilbert" in model.lower() else "XLM-RoBERTa"
 
 
-def render_text_evidence(pre, sent, *, standalone=False):
+def render_text_evidence(pre, sent, *, standalone=False, clipped=False):
     title = text_model_name(sent["model_name"])
     html = '<section class="result">' + heading("text", title, "文字分類")
     if sent["error"]:
@@ -69,9 +72,16 @@ def render_text_evidence(pre, sent, *, standalone=False):
         return html + '<div class="muted">沒有可供分類的文字。</div></section>'
     if standalone:
         html += f'<div class="quote">{esc(pre["text_tw"])}</div>'
+    limits = []
+    if clipped:
+        limits.append("輸入僅取前 5,000 字")
+    if sent.get("truncated"):
+        limits.append("分類僅取前 512 個 token（含特殊符號）")
     html += f'<div class="prediction">{NAMES[sent["label"]]}</div>'
+    if limits:
+        html += f'<div class="limit-note">{" · ".join(limits)}</div>'
     html += "".join(score_bar(name, sent["scores"][key], key) for key, name in NAMES.items())
-    html += ('<details><summary>模型輸入與耗時</summary>'
+    html += ('<details><summary>前處理文字與耗時</summary>'
              f'<div class="model-input">{esc(pre["text_for_model"])}</div>'
              f'<div>{esc(sent["model_name"])} · {int(sent["latency_ms"])} ms</div></details>')
     return html + '</section>'
@@ -170,6 +180,9 @@ def render_emotion2vec_evidence(payload):
     ev = payload.get("emotion2vec")
     if ev is None:
         return ""
+    if ev.get("skip_reason") == "silent_window":
+        part = "前 30 秒" if ev.get("truncated") else "分析片段"
+        return voice_card(f"{part}無有效訊號，已略過第二模型。")
     if ev.get("error"):
         return voice_card(ev["error"])
     tone = ev.get("label", "UNKNOWN")
@@ -194,7 +207,7 @@ def render_emotion2vec_evidence(payload):
     )
 
 
-def fusion_summary(payload):
+def fusion_summary(payload, *, template=False):
     """記下已套用的設定，避免更動滑桿時重新標示舊的結果。"""
     weighted = payload.get("weighted")
     if not weighted:
@@ -211,20 +224,71 @@ def fusion_summary(payload):
         '兩者依權重相加後取最高分，再套用文字判讀規則。加權分數不代表判讀正確率。</div>'
         '</details>'
     )
+    if template:
+        detail = detail.replace(values, "@SCORES@")
+        return "加權融合", "@SV@", "@SCORES@", detail
     return "加權融合", str(weight), values, detail
 
 
-def render_dashboard(path, strategy=None, sense_percent=40):
-    """同一次推論產生上方判讀與下方全寬圖表。"""
-    source = path if modes()["asr"] == "mock" else AudioSource(path)
-    payload = (analyze(source) if strategy is None else
-               analyze(source, strategy=strategy, sense_weight=sense_percent / 100))
-    a, b, pre, t = (payload[k] for k in ("asr", "text_sentiment", "text_pre", "timing_ms"))
+def _decision_head(payload, *, template=False):
+    a, b, pre = (payload[k] for k in ("asr", "text_sentiment", "text_pre"))
     f = payload.get("fusion_dual", payload["fusion"])
     note = a["error"] or f["explanation"]
     if a["language"] not in ("zh", "yue", "nospeech", "unknown"):
         note += " 本次語言不在中文測試範圍，分數僅供參考。"
     marker = "warn" if f["verdict"] in ("CONFLICT", "UNDETERMINED") else ""
+    mode, weight, summary, detail = fusion_summary(payload, template=template)
+    badge = mode
+    if weight:
+        other = "@EV@" if template else 100 - int(weight)
+        badge += f" · SenseVoice {weight}% ／ emotion2vec+ {other}%"
+    return (
+        f'<section class="decision {marker}" aria-live="polite" '
+        f'data-analyzed="{int(not a["error"])}" data-strategy="{mode}" data-weight="{weight}" data-weighted="{esc(summary)}" '
+        f'data-speech="{NAMES.get(f["speech_polarity"], "—")}" '
+        f'data-text="{NAMES.get(b["label"], "—") if not (pre["is_empty"] or b["error"]) else "—"}">'
+        f'<h2>融合判讀 <span class="rule">{esc(f["rule_id"])}</span>'
+        f'<span class="caption">{badge}</span></h2>'
+        f'<div class="verdict">{esc(f["verdict_zh"])}</div><div>{esc(note)}</div>{detail}'
+    )
+
+
+def _weight_previews(payload):
+    """只傳各種判讀一次。逐字稿在範本外，滑桿只代入預先算好的數字。"""
+    a, b = payload["asr"], payload["text_sentiment"]
+    ev = payload.get("emotion2vec")
+    if ev is None and os.getenv("EMOTION2VEC_ENABLED") != "1" and payload["mode"]["asr"] != "mock":
+        ev = {"enabled": False}
+    _, first = weighted_fusion(a, b, ev, 0)
+    if first["fallback"]:
+        view = {**payload, "fusion_dual": payload["fusion"], "weighted": first}
+        return {"unavailable": {"html": _decision_head(view), "weighted": first, "fusion": payload["fusion"]}}
+    choices, values = {}, []
+    for decision, info in weight_sweep(a, b, ev):
+        key = info["polarity"]
+        if key not in choices:
+            view = {**payload, "fusion_dual": decision, "weighted": info}
+            choices[key] = {"html": _decision_head(view, template=True), "fusion": decision}
+        scores = info["scores"]
+        label = " · ".join(f"{name} {scores[k]:.1%}" for k, name in NAMES.items())
+        values.append([key, scores, label])
+    return {"choices": choices, "values": values}
+
+
+def render_dashboard(path, strategy=None, sense_percent=40, *, previews=None):
+    """一次推論產生圖表。網頁另取分頁內重用的融合結果，命令列介面不需掃描。"""
+    started = time.perf_counter()
+    source = path if modes()["asr"] == "mock" else AudioSource(path)
+    if previews is not None and modes()["asr"] == "mock":
+        # 示範也準備一組清楚標示的模擬分數，方便比較，絕不啟動真模型。
+        payload = analyze(source, strategy="weighted")
+        payload.pop("weighted")
+        payload.pop("fusion_dual")
+    else:
+        payload = (analyze(source) if strategy is None else
+                   analyze(source, strategy=strategy, sense_weight=sense_percent / 100))
+    a, b, pre, t = (payload[k] for k in ("asr", "text_sentiment", "text_pre", "timing_ms"))
+    f = payload.get("fusion_dual", payload["fusion"])
     transcript = pre["text_tw"]
     quote = ""
     if transcript:
@@ -233,19 +297,9 @@ def render_dashboard(path, strategy=None, sense_percent=40):
                      f'<div class="quote">{esc(transcript)}</div></details>')
         else:
             quote = f'<div class="transcript"><span>逐字稿</span><div class="quote">{esc(transcript)}</div></div>'
-    mode, weight, summary, detail = fusion_summary(payload)
-    badge = mode
-    if weight:
-        badge += f" · SenseVoice {weight}% ／ emotion2vec+ {100-int(weight)}%"
-    decision = (
-        f'<section class="decision {marker}" aria-live="polite" '
-        f'data-strategy="{mode}" data-weight="{weight}" data-weighted="{esc(summary)}" '
-        f'data-speech="{NAMES.get(f["speech_polarity"], "—")}" '
-        f'data-text="{NAMES.get(b["label"], "—") if not (pre["is_empty"] or b["error"]) else "—"}">'
-        f'<h2>融合判讀 <span class="rule">{esc(f["rule_id"])}</span>'
-        f'<span class="caption">{badge}</span></h2>'
-        f'<div class="verdict">{esc(f["verdict_zh"])}</div><div>{esc(note)}</div>{detail}{quote}</section>'
-    )
+    decision = _decision_head(payload) + quote + "</section>"
+    if previews is not None:
+        previews.update(_weight_previews(payload), tail=quote + "</section>", valid=not a["error"])
     simulated = payload["mode"]["asr"] == "mock"
     voice = render_emotion2vec_evidence(payload)
     if not voice:
@@ -256,21 +310,28 @@ def render_dashboard(path, strategy=None, sense_percent=40):
         else:
             reason = "本次沒有可用的語音分類結果。"
         voice = voice_card(reason)
+    before_features = time.perf_counter()
+    features = render_extra_evidence(source, a, transcript, simulated=simulated)
+    features_ms = round((time.perf_counter() - before_features) * 1000)
     panels = (
         '<div class="analysis-grid analysis-results">'
         + render_speech_evidence(a, simulated=simulated, speech_polarity=payload["fusion"]["speech_polarity"])
         + voice + render_text_evidence(pre, b)
         + '</div><div class="analysis-grid analysis-observations">'
-        + render_extra_evidence(source, a, transcript, simulated=simulated)
+        + features
         + '</div>'
     )
-    timing = (f'分析流程共 {t["total"]:,} ms　·　語音辨識（含解碼） {t["asr"]:,} ms　'
+    backend_ms = round((time.perf_counter() - started) * 1000)
+    timing = (f'本次後端處理 {backend_ms:,} ms　·　補充統計 {features_ms:,} ms　·　'
+              f'推論流程 {t["total"]:,} ms　·　語音辨識（含解碼） {t["asr"]:,} ms　'
               f'文字 {t["text"]:,} ms　emotion2vec+ {t["emotion2vec"]:,} ms　'
               f'規則融合 {t["fusion"]:,} ms')
     # 避免傳回伺服器路徑、例外細節或下載資訊。
     meta = {"模式": payload["mode"], "語言": a["language"], "事件": a["events"],
             "音訊長度（秒）": a["duration_sec"], "原始輸出": a["raw_output"],
-            "模型輸入": pre["text_for_model"], "文字模型": b["model_name"],
+            "前處理文字": pre["text_for_model"], "文字模型": b["model_name"],
+            "文字超過 512 token": b.get("truncated"), "補充統計（ms）": features_ms,
+            "後端處理（ms）": backend_ms,
             "融合規則": f, "分段耗時（ms）": t}
     if "emotion2vec" in payload:
         meta["第二語音模型"] = payload["emotion2vec"]
@@ -288,7 +349,7 @@ def render_audio(path):
 
 def render_text(text):
     pre, sent = analyze_text((text or "")[:5000])
-    return render_text_evidence(pre, sent, standalone=True)
+    return render_text_evidence(pre, sent, standalone=True, clipped=len(text or "") > 5000)
 
 
 def empty_dashboard():
@@ -304,6 +365,14 @@ def empty_dashboard():
     return decision, panels, "", {}
 
 
+def analyze_page(path, revision):
+    """回傳當次結果，不保存路徑、音檔或伺服器端 session。"""
+    page = {"revision": revision}
+    decision, panels, timing, meta = render_dashboard(path, previews=page)
+    page.update(base=decision, panels=panels, timing=timing, meta=meta)
+    return page
+
+
 def build_app():
     import gradio as gr
 
@@ -316,7 +385,7 @@ def build_app():
     theme = gr.themes.Soft(primary_hue="teal", neutral_hue="slate",
                            font=["Arial", "PingFang TC", "Microsoft JhengHei", "sans-serif"],
                            font_mono=["Consolas", "monospace"])
-    css = [str(ROOT / "src" / filename) for filename in ("style.css", "comparison.css", "experiments.css")]
+    css = [str(ROOT / "src" / filename) for filename in ("style.css", "comparison.css", "experiments.css", "sweep.css")]
     with gr.Blocks(title="聲情對照｜雙模態情緒分析", analytics_enabled=False, theme=theme, fill_width=True,
                    css_paths=css, delete_cache=(1800, 3600)) as demo:
         gr.HTML(f"""<header class="mast">{icon("speech")}<h1>聲情對照</h1>
@@ -350,18 +419,24 @@ def build_app():
                         if not mock_audio and os.getenv("EMOTION2VEC_ENABLED") != "1":
                             gr.HTML("加權需啟用 emotion2vec+，請設 EMOTION2VEC_ENABLED=1 後重啟。",
                                     padding=False, elem_id="weight-disabled")
-                    start = gr.Button("查看判讀" if mock_audio else "開始分析", variant="primary")
+                    with gr.Row(elem_id="analysis-controls"):
+                        start = gr.Button("查看判讀" if mock_audio else "開始分析",
+                                          variant="primary", elem_id="analyze-new", min_width=0)
+                        save = gr.Button("記下判讀", variant="primary", elem_id="save-view", min_width=0)
+                        rerun = gr.Button("重新分析", elem_id="rerun", min_width=0)
 
-                    def on_click(value, selected="default", percent=40):
+                    def on_click(value, revision):
                         path = EXAMPLES[value] + ".wav" if mock_audio else value
-                        return render_dashboard(path, None if selected == "default" else selected, percent)
+                        return analyze_page(path, revision)
 
                     if not mock_audio and samples:
                         with gr.Accordion("示範音檔", open=False):
                             gr.Examples(examples=samples[:6], inputs=source, label="")
                 with gr.Column(scale=7, min_width=0, elem_id="decision-panel"):
-                    initial = (on_click(next(iter(EXAMPLES)))
-                               if settings["asr"] == settings["text"] == "mock" else empty_dashboard())
+                    demo_page = (on_click(next(iter(EXAMPLES)), "0")
+                                 if settings["asr"] == settings["text"] == "mock" else None)
+                    initial = ((demo_page["base"], demo_page["panels"], demo_page["timing"], demo_page["meta"])
+                               if demo_page else empty_dashboard())
                     decision = gr.HTML(initial[0], padding=False)
             panels = gr.HTML(initial[1], padding=False, elem_id="analysis-panels")
             gr.HTML("""
@@ -376,18 +451,36 @@ def build_app():
             with gr.Accordion("原始標籤與執行細節", open=False, elem_id="run-details"):
                 timing = gr.Markdown(initial[2])
                 debug = gr.JSON(value=initial[3], show_label=False)
-            targets = [decision, panels, timing, debug]
-            # 只在使用者要求的分析完成時更新頁面，預覽和清除音檔都不寫入紀錄。
-            triggers = [start.click]
-            if settings["asr"] == "mock":
+            # packet 僅作為本頁 JavaScript 的輸入。後端只收音訊和請求序號。
+            packet = gr.JSON(value=demo_page, visible=False)
+            revision = gr.Textbox(value="0", visible=False)
+            preview = (ROOT / "src" / "preview.js").read_text(encoding="utf-8")
+            remember = (ROOT / "src" / "history.js").read_text(encoding="utf-8")
+            local = dict(fn=None, queue=False, show_progress="hidden", api_name=False)
+            triggers = [start.click, rerun.click]
+            if mock_audio:
                 triggers.append(source.input)
             else:
-                source.change(empty_dashboard, outputs=targets, api_name=False, show_progress="hidden", queue=False)
-            remember = (ROOT / "src" / "history.js").read_text(encoding="utf-8")
-            event = gr.on(triggers=triggers, fn=on_click, inputs=[source, strategy, weight],
-                          outputs=targets, api_name=False)
-            event.success(fn=None, inputs=[timing, debug], outputs=[], js=remember, queue=False,
-                          show_progress="hidden", api_name=False)
+                # 換檔立即作廢舊結果。晚到的請求不可回填或寫進歷史。
+                empty = json.dumps([None, *empty_dashboard()], ensure_ascii=False)
+                source.change(inputs=[], outputs=[packet, decision, panels, timing, debug],
+                              js="""() => {
+                                const tab = document.getElementById("audio-tab");
+                                tab.dataset.revision = String(Number(tab.dataset.revision || 0) + 1);
+                                return """ + empty + ";}", **local)
+            event = gr.on(triggers=triggers, fn=on_click, inputs=[source, revision],
+                          outputs=packet, api_name=False, show_progress="minimal", show_progress_on=[decision],
+                          js="""(file) => {
+                            const tab = document.getElementById("audio-tab");
+                            tab.dataset.revision = String(Number(tab.dataset.revision || 0) + 1);
+                            return [file, tab.dataset.revision];
+                          }""")
+            view_inputs = [packet, strategy, weight]
+            event.success(inputs=view_inputs, outputs=[decision, debug, panels, timing],
+                          js="(p, mode, n) => (" + preview + ")(p, mode, n, " + remember + ")", **local)
+            gr.on(triggers=[weight.input, strategy.input], inputs=view_inputs, outputs=[decision, debug],
+                  js="(p, mode, n) => (" + preview + ")(p, mode, n, false)", **local)
+            save.click(inputs=[timing, debug, packet, decision], outputs=[], js=remember, **local)
         with gr.Tab("文字分類實驗", elem_id="text-tab"):
             with gr.Row(elem_classes="workspace"):
                 with gr.Column(scale=5, min_width=0, elem_classes="input-card"):
@@ -397,7 +490,7 @@ def build_app():
                 with gr.Column(scale=7, min_width=0):
                     text_out = gr.HTML('<div class="result muted">按「分析文字」查看分類分數。</div>',
                                        padding=False)
-                sentence.input(lambda: "", outputs=text_out, api_name=False, show_progress="hidden")
+                sentence.change(inputs=[], outputs=text_out, js="() => ''", **local)
                 run_text.click(render_text, inputs=sentence, outputs=text_out, api_name=False)
                 sentence.submit(render_text, inputs=sentence, outputs=text_out, api_name=False)
         with gr.Tab("自動評測", elem_id="eval-tab") as evaluations:

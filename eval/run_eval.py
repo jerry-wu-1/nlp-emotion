@@ -5,6 +5,7 @@ import csv
 import os
 import sys
 from pathlib import Path
+from uuid import uuid4
 
 ROOT = Path(__file__).resolve().parents[1]
 if __package__ in (None, ""):
@@ -12,6 +13,7 @@ if __package__ in (None, ""):
 
 from src.contracts import POLARITIES, VERDICTS
 from src.fusion import TEXT_CONF_MIN, fuse_at_threshold
+from eval.metrics import FALLBACK_LABELS, best_weights, matrix_scores
 
 
 def load_cases(path):
@@ -46,7 +48,42 @@ def smoke_test():
         print(name, result["rule_id"], result["verdict_zh"])
 
 
-def predict_case(case, output, alternate):
+def new_sweep():
+    # 常數記憶體，只保留 101 個四類混淆矩陣。
+    return [[[0] * len(VERDICTS) for _ in VERDICTS] for _ in range(101)]
+
+
+def _accumulate(sweep, actual, output):
+    from src.fusion import weight_sweep
+
+    if output["weighted"]["fallback"]:
+        predictions = [output["fusion"]["verdict"]] * 101
+    else:
+        points = weight_sweep(output["asr"], output["text_sentiment"], output.get("emotion2vec"))
+        predictions = [decision["verdict"] for decision, info in points if not info["fallback"]]
+    if len(predictions) != 101:
+        raise ValueError("權重搜尋結果不完整，請檢查語音分數。")
+    actual_index = VERDICTS.index(actual)
+    for matrix, predicted in zip(sweep, predictions):
+        matrix[actual_index][VERDICTS.index(predicted)] += 1
+
+
+def summarize_sweep(sweep, run_id, fallback, truncated):
+    """輸出固定的彙整欄位，絕不寫入單筆預測或原始分數。"""
+    results = []
+    for percent, matrix in enumerate(sweep):
+        stats = matrix_scores(matrix, VERDICTS)
+        applied = stats["n"] - fallback
+        if not applied:
+            return []
+        results.append(dict(run_id=run_id, sense_percent=percent, applied=applied,
+                            fallback=fallback, truncated=truncated,
+                            **{k: stats[k] for k in ("n", "accuracy", "macro_f1", "f1",
+                                                      "fp", "fn", "undetermined")}))
+    return results
+
+
+def predict_case(case, output, alternate, *, sweep=None):
     a, b, c = output["asr"], output["text_sentiment"], output["fusion"]
     if any(output["mode"].get(k) != "real" for k in ("asr", "text", "fusion")):
         raise ValueError("正式評測禁止使用模擬資料，請關閉 MOCK_ASR、MOCK_TEXT、MOCK_FUSION。")
@@ -61,19 +98,26 @@ def predict_case(case, output, alternate):
         dual, weighted = output.get("fusion_dual"), output["weighted"]
         if not dual or dual["sub_type"] in invalid or not weighted:
             raise ValueError("加權判讀失敗。")
+        code = weighted.get("fallback_code")
+        if code not in FALLBACK_LABELS:
+            code = "unknown"
         extra = {
             "weighted_verdict": dual["verdict"], "weighted_rule": dual["rule_id"],
             "sense_weight": weighted["sense_weight"],
             "weighted_fallback": int(bool(weighted["fallback"])),
+            "fallback_code": code if weighted["fallback"] else "",
             "emotion2vec_truncated": int(bool(output.get("emotion2vec", {}).get("truncated"))),
         }
+        if sweep is not None:
+            _accumulate(sweep, case["expected_verdict"], output)
     # 若清單沿用舊版 predictions.csv，不能把上次的加權欄位當成本次結果。
     previous = {"weighted_verdict", "weighted_rule", "weighted_fallback",
-                "sense_weight", "emotion2vec_truncated"}
+                "sense_weight", "emotion2vec_truncated", "fallback_code", "run_id", "text_truncated"}
     clean_case = {k: v for k, v in case.items() if k not in previous}
     return {
         **clean_case, "transcript": a["text"], "speech_emotion": a["speech_emotion"],
-        "text_model": b["model_name"], "speech": c["speech_polarity"],
+        "text_model": b["model_name"], "text_truncated": int(bool(b.get("truncated"))),
+        "speech": c["speech_polarity"],
         "text": b["label"] if a["text"].strip() else "unknown",  # 使用原始分類
         **{f"score_{label}": b["scores"].get(label) for label in ("positive", "neutral", "negative")},
         "text_after_threshold": c["text_polarity"], "confidence": c["confidence"],
@@ -83,7 +127,7 @@ def predict_case(case, output, alternate):
     }
 
 
-def save_results(rows, out, alternate):
+def save_results(rows, out, alternate, *, sweep=None):
     import pandas as pd
     from matplotlib.figure import Figure
     from sklearn.metrics import ConfusionMatrixDisplay, confusion_matrix
@@ -93,8 +137,19 @@ def save_results(rows, out, alternate):
     metrics = []
     mismatches = frame.verdict != frame.expected_verdict
     thresholds = {"verdict": TEXT_CONF_MIN, "alt_verdict": alternate}
+    points = []
     if "weighted_verdict" in frame:
-        thresholds["weighted_verdict"] = TEXT_CONF_MIN
+        fallback = int(frame.weighted_fallback.sum())
+        truncated = int(frame.emotion2vec_truncated.sum())
+        print(f"加權套用 {len(rows) - fallback}/{len(rows)} 筆，回退 {fallback} 筆，截短 {truncated} 筆。")
+        if sweep is not None:
+            run_id = uuid4().hex
+            frame["run_id"] = run_id
+            points = summarize_sweep(sweep, run_id, fallback, truncated)
+        if fallback < len(rows):
+            thresholds["weighted_verdict"] = TEXT_CONF_MIN
+        else:
+            print("本批全部沿用原判讀，沒有可評估的加權結果。")
     for pred in ("speech", "text", *thresholds):
         exp = frame["expected_verdict"] if pred in thresholds else frame["expected_" + pred]
         valid = exp != "unknown"  # 靜音不列入語氣和文字的三分類分母
@@ -109,7 +164,6 @@ def save_results(rows, out, alternate):
     def write(df, filename, index=False):
         df.to_csv(out / filename, index=index, encoding="utf-8-sig")
 
-    write(frame, "predictions.csv")
     write(frame[mismatches], "errors.csv")
     write(pd.DataFrame(metrics), "metrics.csv")
     print(pd.DataFrame(metrics).to_string(index=False))
@@ -126,6 +180,13 @@ def save_results(rows, out, alternate):
             title += f' · SenseVoice {100*frame["sense_weight"].iloc[0]:g}%'
         ax.set_title(title)
     fig.savefig(out / "confusion.png", dpi=160)
+    if points:
+        write(pd.DataFrame(points), "weight_sweep.csv")
+        winners = best_weights(points)
+        print(f'本批探索最高 Macro-F1 {points[winners[0]]["macro_f1"]:.2%}，'
+              f'共 {len(winners)} 組。詳見自動評測頁，模型預設值不變。')
+    # 最後發布主檔。中途失敗或舊掃描殘留時，儀表板仍會拒絕混用不同批次。
+    write(frame, "predictions.csv")
     print(f"評測結果已寫入 {out}")
 
 
@@ -158,13 +219,14 @@ def main():
         options = {}
         if os.getenv("EMOTION2VEC_ENABLED") == "1":
             options = dict(strategy="weighted", sense_weight=args.sense_weight)
+        sweep = new_sweep() if options else None
         for i, row in enumerate(cases, 1):
             print(f"[{i}/{len(cases)}] {row['filename']}")
             output = analyze(str(args.audio_dir / row["filename"]), **options)
             if options and not output.get("weighted"):
                 raise ValueError("缺少加權判讀，無法進行同批比較。")
-            rows.append(predict_case(row, output, args.compare))
-        save_results(rows, args.output, args.compare)
+            rows.append(predict_case(row, output, args.compare, sweep=sweep))
+        save_results(rows, args.output, args.compare, sweep=sweep)
     except (ValueError, OSError) as exc:
         parser.error(str(exc))
 

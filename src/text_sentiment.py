@@ -16,6 +16,7 @@ MODELS = {
 }
 LABELS = ("positive", "neutral", "negative")
 DEFAULT_MODEL = "xlmr"
+MAX_TOKENS = 512
 # 僅在模型回傳 LABEL_n 等編號時使用。兩個 config.json 的 0、2 定義相反。
 ID_ORDER = {MODELS["distilbert"]: LABELS, MODELS["xlmr"]: LABELS[::-1]}
 _model = None
@@ -67,24 +68,48 @@ def parse_scores(raw, full_id: str) -> dict[str, float]:
     return {key: scores[key] for key in LABELS}
 
 
+def _was_truncated(model, text: str) -> bool | None:
+    """用分類器本身的分詞設定查詢溢位，避免靠字數猜測。"""
+    try:
+        # pipeline 只回傳分類分數。額外分詞不建張量、不改共用 tokenizer 的長度上限。
+        encoded = model.tokenizer(
+            text, add_special_tokens=True, truncation=True, max_length=MAX_TOKENS,
+            return_overflowing_tokens=True, return_attention_mask=False,
+        )
+        # XLM-R 的慢版直接提供溢出的 token，快版則將單句拆成多段。
+        overflow = encoded.get("overflowing_tokens")
+        if isinstance(overflow, list):
+            return bool(overflow)
+        chunks = encoded.get("overflow_to_sample_mapping")
+        if isinstance(chunks, list) and chunks:
+            return len(chunks) > 1
+    except Exception:
+        # 額外資訊不可讓已完成的分類失敗，也不將分詞器的例外內容交給前端。
+        return None
+    return None
+
+
 def classify(text: str, name: str | None = None) -> TextSentiment:
     start = time.perf_counter()
     full_id = name or os.getenv("TEXT_MODEL", DEFAULT_MODEL)
     label = "neutral"
     scores = dict.fromkeys(LABELS, 0.0)
     error = None
+    truncated = None
     try:
         full_id = model_id(name)
         if not text or not text.strip():
             raise ValueError("沒有可分析的文字")
-        # 限制為 512 個 tokenizer token（包含特殊符號），保留開頭。
-        raw = get_model(full_id)(text.strip(), truncation=True, max_length=512)
+        text = text.strip()
+        model = get_model(full_id)
+        raw = model(text, truncation=True, max_length=MAX_TOKENS)
         scores = parse_scores(raw, full_id)
         # 保留原始分類；門檻由 C 統一套用，避免把不確定的預測重複改標。
         label = max(scores, key=scores.get)
+        truncated = _was_truncated(model, text)
     except Exception as exc:
         error = f"文字分類失敗（{type(exc).__name__}）：{exc}"
-    return {"label": label, "scores": scores, "model_name": full_id,
+    return {"label": label, "scores": scores, "model_name": full_id, "truncated": truncated,
             "latency_ms": round(1000 * (time.perf_counter() - start)), "error": error}
 
 

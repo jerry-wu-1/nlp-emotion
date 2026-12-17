@@ -127,11 +127,13 @@ def analyze(audio_path: str | AudioSource, *, strategy: str | None = None,
             extra["emotion2vec"] = ev
         except Exception:
             log.exception("第二語音模型分析失敗，沿用 SenseVoice 結果")
+            if strategy == "weighted":
+                extra["emotion2vec"] = {"error": "emotion2vec+ 分析失敗。", "agreement": "unavailable"}
     if strategy == "weighted":
         decision, info = timed("fusion", weighted_fusion, asr, sentiment,
                                extra.get("emotion2vec"), sense_weight)
         if text and mode["asr"] == "real" and not enabled:
-            info["fallback"] = "emotion2vec+ 未啟用。"
+            info.update(fallback="emotion2vec+ 未啟用。", fallback_code="disabled")
         extra["weighted"] = info
         extra["fusion_dual"] = result if info["fallback"] else decision
     end = time.perf_counter()

@@ -26,7 +26,11 @@ class TextPre(TypedDict):
     is_empty: bool
 
 
-class TextSentiment(TypedDict):
+class _OptionalTextFields(TypedDict, total=False):
+    truncated: bool | None
+
+
+class TextSentiment(_OptionalTextFields):
     label: str
     scores: dict[str, float]
     model_name: str
@@ -50,6 +54,7 @@ class WeightedResult(TypedDict):
     scores: dict[str, float]
     polarity: str
     fallback: str
+    fallback_code: str
 
 
 class _OptionalResults(TypedDict, total=False):

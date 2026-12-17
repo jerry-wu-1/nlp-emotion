@@ -1,0 +1,102 @@
+/* 固定座標顯示 0 到 100%。軸標籤不跟著 SVG 壓縮。 */
+#eval-report .weight-sweep {
+  --curve-primary: #08786e;
+  --curve-acc: #4267b4;
+  --curve-f1: #b3531a;
+  --peak: color-mix(in srgb, var(--curve-primary) 12%, transparent);
+  border-top: 1px solid var(--line);
+  padding-top: 14px;
+  margin-top: 14px;
+  min-width: 0;
+}
+.dark #eval-report .weight-sweep {
+  --curve-primary: #63d9c8;
+  --curve-acc: #99baff;
+  --curve-f1: #ffbb8f;
+}
+#eval-report .sweep-best, #eval-report .sweep-legend {
+  display: flex;
+  align-items: baseline;
+  gap: 4px 16px;
+  flex-wrap: wrap;
+  margin: 10px 0;
+  font-variant-numeric: tabular-nums;
+}
+#eval-report .sweep-best {
+  padding: 8px 12px;
+  border-radius: 8px;
+  background: var(--peak);
+}
+#eval-report .sweep-best strong { color: var(--curve-primary); font-size: 18px; }
+#eval-report .sweep-legend { justify-content: center; font-size: 15px; }
+#eval-report .line-macro_f1 { --ink: var(--curve-primary); --sample: solid; }
+#eval-report .line-accuracy { --ink: var(--curve-acc); --sample: dashed; stroke-dasharray: 8 6; }
+#eval-report .line-f1 { --ink: var(--curve-f1); --sample: dotted; stroke-dasharray: 2 5; }
+#eval-report .sweep-legend span::before {
+  content: "";
+  display: inline-block;
+  width: 26px;
+  vertical-align: middle;
+  border-top: 3px var(--sample) var(--ink);
+  margin-right: 6px;
+}
+#eval-report .weight-chart {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  grid-template-rows: clamp(160px, 22vw, 220px) auto;
+  gap: 8px;
+  padding: 4px 19px 0 0;
+  font-size: 14px;
+  font-variant-numeric: tabular-nums;
+  color: var(--muted);
+}
+#eval-report .weight-chart svg {
+  display: block;
+  width: 100%;
+  height: 100%;
+  border-block: 1px solid var(--line);
+  background: linear-gradient(var(--line) 1px, transparent 1px) left top / 100% 25%;
+}
+#eval-report .weight-chart polyline {
+  stroke: var(--ink);
+  stroke-width: 3;
+  stroke-linejoin: round;
+}
+#eval-report .peak-zone { fill: var(--peak); }
+#eval-report .point-hit { fill: transparent; }
+#eval-report .point-hit:hover { fill: var(--peak); }
+#eval-report .sweep-y, #eval-report .sweep-x { display: flex; justify-content: space-between; }
+#eval-report .sweep-y { flex-direction: column; text-align: right; line-height: 0; }
+#eval-report .sweep-x { grid-column: 2; }
+#eval-report .sweep-x span { white-space: nowrap; overflow-wrap: normal; width: 0; display: flex; justify-content: center; }
+#eval-report .sweep-axis { text-align: center; font-size: 15px; }
+#eval-report .sweep-data {
+  max-height: 350px;
+  overflow: auto;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  margin-top: 8px;
+}
+#eval-report .sweep-data table {
+  width: 100%;
+  border-spacing: 0;
+  border-collapse: separate;
+  font-variant-numeric: tabular-nums;
+  font-size: 15px;
+}
+#eval-report .sweep-data th, #eval-report .sweep-data td {
+  padding: 6px 12px;
+  text-align: right;
+  white-space: nowrap;
+  border-bottom: 1px solid var(--line);
+}
+#eval-report .sweep-data th {
+  position: sticky;
+  background: var(--block-background-fill);
+  z-index: 1;
+}
+#eval-report .sweep-data th:first-child { left: 0; text-align: left; }
+#eval-report .sweep-data thead th { top: 0; }
+#eval-report .sweep-data thead th:first-child { z-index: 2; }
+#eval-report .sweep-data .peak { background: var(--peak); }
+#eval-report .sweep-data .peak th { color: var(--curve-primary); }

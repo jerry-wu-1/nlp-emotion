@@ -1,8 +1,13 @@
-(timing, meta) => {
+(timing, meta, page, rendered) => {
+    const revision = document.getElementById("audio-tab").dataset.revision || "0";
+    if (!page?.valid || String(page.revision) !== revision) return [];
     // 紀錄只存在這個頁面的 DOM，不保存音檔、輸入元件或伺服器狀態。
     const log = document.querySelector("#analysis-history .history-log");
-    const decision = document.querySelector("#decision-panel .decision:not(.idle)");
-    const panels = document.querySelectorAll("#analysis-panels .analysis-grid");
+    // 自動紀錄與手動紀錄都使用同一幀的已轉義卡片，避免依賴 Gradio 更新 DOM 的順序。
+    const snapshot = document.createElement("template");
+    snapshot.innerHTML = rendered + page.panels;
+    const decision = snapshot.content.querySelector(".decision:not(.idle)");
+    const panels = snapshot.content.querySelectorAll(".analysis-grid");
     if (!log || !decision || !panels.length || !timing) return [];
 
     const list = log.querySelector(".history-list");
@@ -35,7 +40,7 @@
             "SenseVoiceSmall": get(speech, ".prediction"),
             "emotion2vec+": voiceLabel === "—" ? get(voice, ".muted")
                 : top !== "—" && !voiceLabel.includes("%") ? voiceLabel + " · " + top : voiceLabel,
-            "雙語音加權分數": result.dataset.weighted || "—",
+            "雙語音加權分數": result.dataset.weighted || get(result, ".mix-scores"),
             "語音方向": result.dataset.speech,
             "文字分類": result.dataset.text,
             "文字正面": scores["正面"] || "—",
@@ -107,6 +112,7 @@
     const now = new Date().toLocaleTimeString("zh-TW", {hour12: false});
     const transcript = decision.querySelector(".quote")?.textContent || "無逐字稿";
     const verdict = decision.querySelector(".verdict").textContent;
+    const setting = decision.dataset.weight ? "SV " + decision.dataset.weight + "%" : decision.dataset.strategy;
     const box = element("input", "history-select");
     box.type = "checkbox";
     box.autocomplete = "off";
@@ -116,21 +122,20 @@
     summary.append(
         box,
         element("time", "history-time", now),
-        element("span", "history-quote", transcript),
+        element("span", "history-quote", setting + " · " + transcript),
         element("span", "history-direction", "語音 " + decision.dataset.speech),
         element("span", "history-direction", "文字 " + decision.dataset.text),
         element("strong", "history-verdict", verdict)
     );
 
-    // 只複製本次已呈現的分析卡，逐字稿和 JSON 都不當作 HTML 解析。
-    const snapshot = element("div", "history-snapshot");
-    snapshot.append(decision.cloneNode(true), ...Array.from(panels, panel => panel.cloneNode(true)));
-    snapshot.querySelectorAll("details").forEach(detail => { detail.open = false; });
-    snapshot.querySelector(".decision").removeAttribute("aria-live");
+    // 原始資料另以 textContent 呈現。
+    const view = element("div", "history-snapshot");
+    view.append(decision, ...panels);
+    decision.removeAttribute("aria-live");
     const raw = element("details", "history-meta");
     raw.append(element("summary", "", "原始標籤與執行細節"),
                element("pre", "", JSON.stringify(meta, null, 2)));
-    snapshot.append(element("div", "history-timing", timing), raw);
+    view.append(element("div", "history-timing", timing), raw);
     // 收合時保留在該列的 template，仍可比較，且不與當前儀表板混淆。
     function attachSnapshot(entry, content) {
         const stored = document.createElement("template");
@@ -139,7 +144,7 @@
         entry.ontoggle = () => (entry.open ? entry : stored.content).append(content);
     }
     item.append(summary);
-    attachSnapshot(item, snapshot);
+    attachSnapshot(item, view);
     list.prepend(item);
     if (list.childElementCount > 20) {
         const oldest = list.lastElementChild;
@@ -148,5 +153,10 @@
     }
     count.textContent = String(list.childElementCount);
     updateSelection();
+    const save = document.querySelector("#save-view");
+    if (save) {
+        save.dataset.saved = "1";
+        setTimeout(() => delete save.dataset.saved, 1100);
+    }
     return [];
 }

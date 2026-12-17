@@ -128,13 +128,14 @@ def predict(audio_path: str | AudioSource) -> dict:
         seconds = len(samples) / SAMPLE_RATE
         result["duration_sec"] = round(min(seconds, MAX_ANALYZE_SECONDS), 2)
         result["truncated"] = seconds > MAX_ANALYZE_SECONDS
-        if seconds <= 0 or not samples.any():
-            return result
-
         stage = "準備 16kHz WAV"
         import numpy as np
         samples = samples[:MAX_ANALYZE_SECONDS * SAMPLE_RATE]
         pcm = (np.clip(samples, -1.0, 1.0) * 32767).astype("<i2")
+        # 只檢查模型實際收到的片段，包含量化成零的極小振幅。
+        if not pcm.any():
+            result["skip_reason"] = "silent_window"
+            return result
         # 使用官方支援的 16 kHz WAV 輸入；暫存檔自動銷毀，不上傳 Git。
         with tempfile.TemporaryDirectory(prefix="emotion2vec_") as folder:
             wav_path = Path(folder) / "input.wav"

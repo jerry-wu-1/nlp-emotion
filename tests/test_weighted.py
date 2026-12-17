@@ -5,7 +5,7 @@ from unittest import TestCase
 from unittest.mock import patch
 
 from src import contracts as c
-from src.fusion import fuse, weighted_fusion
+from src.fusion import fuse, weight_sweep, weighted_fusion
 from src.pipeline import analyze
 
 
@@ -49,6 +49,22 @@ class WeightedFusionTests(TestCase):
         self.assertEqual(decision["rule_id"], "R2")
         self.assertEqual(decision["text_polarity"], "neutral")
         self.assertEqual(decision["confidence"], .59)
+
+    def test_sweep_matches_existing_rule_for_each_slider_value(self):
+        for ev in (voice(HAPPY=1), voice(HAPPY=.80, ANGRY=.05, NEUTRAL=.15),
+                   voice(UNKNOWN=1), None):
+            points = weight_sweep(self.asr, self.text, ev)
+            self.assertEqual(len(points), 101)
+            for i, result in enumerate(points):
+                self.assertEqual(result, weighted_fusion(self.asr, self.text, ev, i / 100))
+
+    def test_silent_leading_window_never_votes(self):
+        ev = {**voice(HAPPY=1), "skip_reason": "silent_window", "truncated": True}
+        decision, weighted = weighted_fusion(self.asr, self.text, ev, 0)
+        self.assertEqual(decision, fuse(self.asr, self.text))
+        self.assertEqual(weighted["fallback_code"], "silent_window")
+        self.assertIn("前 30 秒", weighted["fallback"])
+        self.assertEqual(weighted["scores"], {})
 
     def test_invalid_weights(self):
         for value in (-.01, 1.01, float("nan"), float("inf"), None, True, "0.5"):

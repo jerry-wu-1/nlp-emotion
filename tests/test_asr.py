@@ -89,6 +89,68 @@ class TestASR(unittest.TestCase):
         self.assertNotIn("private details", result["error"])
 
 
+@unittest.skipUnless(importlib.util.find_spec("numpy"), "需 NumPy")
+class TestPCMFastPath(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.path = Path(tmp.name) / "合成音訊.WAV"
+
+    def write_pcm(self, data):
+        with wave.open(str(self.path), "wb") as out:
+            out.setparams((1, 2, asr.SAMPLE_RATE, 0, "NONE", ""))
+            out.writeframes(data)
+
+    @patch.object(asr.subprocess, "run")
+    def test_pcm_scaling_and_writable_array(self, run):
+        import numpy as np
+        values = np.array([-32768, -1, 0, 1, 32767], dtype="<i2")
+        self.write_pcm(values.tobytes())
+        samples = asr.convert_audio(self.path)
+        run.assert_not_called()
+        self.assertEqual(samples.dtype, np.float32)
+        self.assertTrue(samples.flags.writeable)
+        np.testing.assert_array_equal(samples, values / 32768)
+
+    @unittest.skipUnless(shutil.which("ffmpeg"), "需 FFmpeg")
+    def test_pcm_matches_ffmpeg_for_all_int16_samples(self):
+        import numpy as np
+        self.write_pcm(np.arange(-32768, 32768, dtype="<i2").tobytes())
+        direct = asr.convert_audio(self.path)
+        with patch.object(asr, "_read_pcm_wav", return_value=None):
+            reference = asr.convert_audio(self.path)
+        np.testing.assert_array_equal(direct, reference)
+
+    @patch.object(asr, "get_model")
+    @patch.object(asr.subprocess, "run")
+    def test_length_edges_and_bounded_read(self, run, model):
+        rate = asr.SAMPLE_RATE
+        with patch.object(asr, "MAX_SECONDS", 1):
+            for size, valid in ((3199, False), (3200, True), (rate, True), (rate + 1, False)):
+                with self.subTest(size=size):
+                    self.write_pcm(bytes(size * 2))
+                    self.assertEqual(asr.transcribe(self.path)["error"] is None, valid)
+            self.write_pcm(bytes(3 * rate * 2))
+            self.assertEqual(len(asr.convert_audio(self.path)), 2 * rate)
+        run.assert_not_called()
+        model.assert_not_called()
+
+    def test_truncated_pcm_not_accepted_as_shorter_audio(self):
+        self.write_pcm(bytes(16000))
+        self.path.write_bytes(self.path.read_bytes()[:-2])
+        with self.assertRaises(asr.AudioInputError):
+            asr.convert_audio(self.path)
+
+    def test_nonstandard_bit_depth_falls_back_to_ffmpeg(self):
+        self.write_pcm(bytes(16000))
+        data = bytearray(self.path.read_bytes())
+        data[34:36] = (12).to_bytes(2, "little")
+        self.path.write_bytes(data)
+        with patch.object(asr.subprocess, "run", return_value=Mock(stdout=bytes(4))) as run:
+            asr.convert_audio(self.path)
+        run.assert_called_once()
+
+
 @unittest.skipUnless(shutil.which("ffmpeg") and importlib.util.find_spec("numpy"),
                      "解碼測試需要 FFmpeg 與 NumPy")
 class TestAudio(unittest.TestCase):

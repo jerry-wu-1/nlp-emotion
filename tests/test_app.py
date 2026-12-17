@@ -1,5 +1,6 @@
 """不需安裝 Gradio 或模型就可以測試顯示內容。"""
 import importlib.util
+import json
 import os
 from pathlib import Path
 import shutil
@@ -9,10 +10,10 @@ from unittest import TestCase, skipUnless
 from unittest.mock import patch
 import wave
 
-from app import (main, render_audio, render_dashboard, render_emotion2vec_evidence,
+from app import (analyze_page, main, render_audio, render_dashboard, render_emotion2vec_evidence,
                  render_extra_evidence, render_speech_evidence, render_text)
 from src.fusion import fuse
-from src.pipeline import analyze, modes
+from src.pipeline import analyze, analyze_text, modes
 
 
 class StartupTests(TestCase):
@@ -35,6 +36,51 @@ class StartupTests(TestCase):
 
 @patch.dict(os.environ, MOCK_ASR="1", MOCK_TEXT="1", MOCK_FUSION="0")
 class DisplayTests(TestCase):
+    def test_weight_preview_reuses_one_prediction_and_exposes_no_path(self):
+        with patch("app.analyze", wraps=analyze) as run:
+            view = analyze_page("private/sarcasm.wav", "123")
+        self.assertEqual(run.call_count, 1)
+        self.assertNotIn("private", json.dumps(view))
+        self.assertEqual(view["revision"], "123")
+        self.assertTrue(view["valid"])
+        self.assertEqual(len(view["values"]), 101)
+        self.assertLessEqual(len(view["choices"]), 4)
+        self.assertIn("標籤", view["panels"])
+        self.assertIn("補充統計", view["timing"])
+        for percent, rule in [(0, "R1"), (42, "R1"), (43, "R3"), (100, "R3")]:
+            key, scores, label = view["values"][percent]
+            self.assertEqual(view["choices"][key]["fusion"]["rule_id"], rule)
+            self.assertAlmostEqual(sum(scores.values()), 1)
+            self.assertIn("正面", label)
+        self.assertEqual(json.dumps(view["choices"]).count("sarcasm.wav"), 0)
+        self.assertNotIn("逐字稿", json.dumps(view["values"], ensure_ascii=False))
+
+    def test_no_audio_scores_in_silent_view(self):
+        view = analyze_page("silence.wav", "1")
+        self.assertNotIn("values", view)
+        self.assertEqual(view["unavailable"]["weighted"]["fallback_code"], "no_speech")
+        self.assertEqual(view["unavailable"]["fusion"]["rule_id"], "R0")
+        self.assertTrue(view["valid"])  # 靜音是可保留的正常判讀，輸入錯誤才排除。
+
+    def test_truncation_notice(self):
+        pre, sent = analyze_text("開心")
+        with patch("app.analyze_text", return_value=(pre, dict(sent, truncated=True))) as predict:
+            html = render_text("大" * 5001)
+        predict.assert_called_once_with("大" * 5000)
+        self.assertIn("5,000", html)
+        self.assertIn("512", html)
+        self.assertIn("前處理文字", html)
+
+    @patch.dict(os.environ, MOCK_ASR="0", EMOTION2VEC_ENABLED="1")
+    @patch("src.emotion2vec_plus.get_model")
+    @patch("src.asr_sensevoice.get_model")
+    def test_invalid_input_is_not_saved_or_sent_to_models(self, first, second):
+        view = analyze_page(None, "7")
+        self.assertFalse(view["valid"])
+        self.assertIn("請選擇音檔", view["base"])
+        first.assert_not_called()
+        second.assert_not_called()
+
     def test_escape(self):
         html = render_text("<b>太開心了</b>")
         self.assertIn("&lt;b&gt;", html)
@@ -230,16 +276,17 @@ class DashboardAudioTests(TestCase):
         with tempfile.TemporaryDirectory() as folder:
             path = Path(folder) / "sample.wav"
             # 重用路徑但改變音量，驗證快取不跨請求。0.4 秒可略過音高模型。
-            for enabled, amplitude, level in ((1, 16384, "-6.0"), (1, 8192, "-12.0"), (0, 4096, "-18.1")):
+            for enabled, amplitude, level, sr in ((1, 16384, "-6.0", 16000), (1, 8192, "-12.0", 8000),
+                                                   (0, 4096, "-18.1", 16000)):
                 with self.subTest(enabled=enabled, amplitude=amplitude):
                     os.environ["EMOTION2VEC_ENABLED"] = str(enabled)
                     with wave.open(str(path), "wb") as out:
-                        out.setparams((1, 2, 16000, 0, "NONE", ""))
-                        out.writeframes(amplitude.to_bytes(2, "little") * 6400)
+                        out.setparams((1, 2, sr, 0, "NONE", ""))
+                        out.writeframes(amplitude.to_bytes(2, "little") * int(sr * 0.4))
                     with patch("src.asr_sensevoice.subprocess.run", wraps=subprocess.run) as run:
                         decision, panels, _, meta = render_dashboard(str(path))
                     calls = [c for c in run.call_args_list if Path(c.args[0][0]).stem == "ffmpeg"]
-                    self.assertEqual(len(calls), 1)
+                    self.assertEqual(len(calls), int(sr != 16000))
                     self.assertIn("好開心", decision)
                     self.assertNotIn(str(path), str(meta))
                     self.assertIn(f"{level} dBFS", panels)

@@ -18,7 +18,7 @@
 #fusion-mode label:focus-within { outline: 2px solid var(--teal); outline-offset: 2px; }
 #fusion-mode input { position: absolute; width: 1px; height: 1px; opacity: 0; }
 .input-card:not(:has(#fusion-mode label:last-child input:checked)) #weight-controls { display: none; }
-#weight-controls { padding: 3px 0; }
+#weight-controls { padding: 2px 0; }
 #weight-controls #weight-label { flex: 0 0 auto; width: max-content; }
 #weight-controls #sense-weight { padding-block: 5px; min-width: 125px !important; }
 #sense-weight .tab-like-container, #sense-weight .min_value, #sense-weight .max_value { display: none; }
@@ -127,3 +127,13 @@
   #weight-controls { flex-direction: column; align-items: stretch !important; }
   #weight-controls > * { flex: none !important; width: 100%; }
 }
+
+/* 重算權重不重新分析。換檔或失敗時才恢復主要分析按鈕。 */
+#analysis-controls { gap: 8px; flex-wrap: nowrap; }
+#analysis-controls > button { padding-block: 6px; min-height: 40px; font-size: 16px; border-radius: 9px; }
+#audio-tab:not(:has(#decision-panel [data-analyzed="1"])) #save-view,
+#audio-tab:not(:has(#decision-panel [data-analyzed="1"])) #rerun,
+#audio-tab:has(#decision-panel [data-analyzed="1"]) #analyze-new { display: none; }
+#analysis-controls #rerun { box-shadow: none; border: 1px solid var(--line); background: var(--card); color: var(--teal); }
+#analysis-controls #save-view[data-saved="1"]::after { content: " ✓"; margin-left: 5px; }
+.limit-note { font-size: 15px; color: var(--muted); }

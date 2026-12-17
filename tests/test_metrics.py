@@ -1,5 +1,6 @@
 """小型合成 CSV 驗證。全程不呼叫真實模型，也不讀專案評測輸出。"""
 import csv
+from importlib.util import find_spec
 import io
 import os
 import tempfile
@@ -8,12 +9,26 @@ from contextlib import redirect_stderr, redirect_stdout
 from pathlib import Path
 from unittest.mock import patch
 
-from eval.metrics import dashboard_data
-from eval.run_eval import main, predict_case
+from eval.metrics import best_weights, dashboard_data
+from eval.run_eval import main, new_sweep, predict_case, summarize_sweep
 from src.contracts import VERDICTS
 from src.evaluation_ui import render_evaluation
-from src.fusion import fuse
+from src.fusion import fuse, weighted_fusion
 from src.text_sentiment import MODELS
+
+
+def sample(name, *, failed=False):
+    asr = dict(text="private-text", language="zh", speech_emotion="ANGRY", error=None)
+    text = dict(label="positive", scores=dict(positive=.8, neutral=.1, negative=.1),
+                model_name="test", error=None, truncated=failed)
+    voice = dict(label="HAPPY", scores=[dict(label="HAPPY", score=1.)],
+                 error="private-error" if failed else None, truncated=not failed)
+    decision, info = weighted_fusion(asr, text, voice, .4)
+    case = dict(filename=name, expected_speech="negative", expected_text="positive",
+                expected_verdict="CONFLICT" if failed else "CONSISTENT")
+    return case, dict(asr=asr, text_sentiment=text, emotion2vec=voice, weighted=info,
+                      fusion=fuse(asr, text), fusion_dual=decision,
+                      mode=dict.fromkeys(("asr", "text", "fusion"), "real"))
 
 
 class DashboardTests(unittest.TestCase):
@@ -54,6 +69,7 @@ class DashboardTests(unittest.TestCase):
     def test_render_aggregate_only_and_refresh(self):
         empty = render_evaluation(self.root)
         self.assertIn("尚無錄音評測結果", empty)
+        self.assertIn("EMOTION2VEC_ENABLED=1", empty)
         row = dict(filename="private.wav", transcript="private", expected_verdict="CONFLICT",
                    verdict="CONFLICT", alt_verdict="NEUTRAL_FLAT", weighted_verdict="CONFLICT",
                    sense_weight=.125, weighted_fallback=0, emotion2vec_truncated=1)
@@ -69,6 +85,81 @@ class DashboardTests(unittest.TestCase):
         self.assertIn("格式有誤", invalid)
         self.assertNotIn("private", invalid)
         self.assertNotIn('class="matrix"', invalid)
+
+    def test_sweep_one_pass_includes_fallback_and_preserves_ties(self):
+        sweep = new_sweep()
+        rows = []
+        for case, output in [sample("private-a.wav"), sample("private-b.wav", failed=True)]:
+            rows.append(predict_case(case, output, .7, sweep=sweep))
+        points = summarize_sweep(sweep, "a" * 32, 1, 1)
+        self.assertEqual(len(points), 101)
+        self.assertNotIn("private", str(points))
+        self.assertEqual(best_weights(points), list(range(50)))
+        self.assertEqual(points[0]["macro_f1"], .5)
+        self.assertEqual(points[49]["accuracy"], 1)
+        self.assertEqual(points[50]["undetermined"], 1)
+        self.assertEqual((points[100]["fp"], points[100]["fn"]), (1, 0))
+        for row in rows:
+            row["run_id"] = "a" * 32
+        self.write("eval/results", rows)
+        path = self.root / "eval/results/weight_sweep.csv"
+
+        def publish(data):
+            with path.open("w", newline="", encoding="utf-8-sig") as f:
+                writer = csv.DictWriter(f, fieldnames=points[0].keys())
+                writer.writeheader()
+                writer.writerows(data)
+
+        publish(points)
+        html = render_evaluation(self.root)
+        self.assertIn("0–49%", html)
+        self.assertIn("50 組並列", html)
+        self.assertIn("套用 1/2", html)
+        self.assertIn("第二模型失敗", html)
+        self.assertIn("文字截短 1 筆", html)
+        self.assertNotIn("private", html)
+        self.assertEqual(html.count("<polyline "), 3)
+        for bad in [points[:-1], [dict(points[0], run_id="b" * 32), *points[1:]],
+                    [dict(points[0], macro_f1="nan"), *points[1:]], [points[1], *points[1:]]]:
+            publish(bad)
+            self.assertEqual(dashboard_data(self.root)["sweep"]["status"], "invalid")
+            self.assertNotIn("最高 Macro-F1", render_evaluation(self.root))
+
+    def test_complete_fallback_suppresses_scores_and_results_from_prior_runs(self):
+        case, output = sample("private.wav", failed=True)
+        sweep = new_sweep()
+        row = predict_case(case, output, .7, sweep=sweep)
+        self.assertEqual(summarize_sweep(sweep, "a" * 32, 1, 0), [])
+        self.write("eval/results", [row])
+        report = dashboard_data(self.root)
+        self.assertEqual(report["sweep"]["status"], "unavailable")
+        self.assertNotIn("accuracy", report["audio"]["rows"][-1])
+        html = render_evaluation(self.root)
+        self.assertEqual(html.count('class="matrix"'), 2)
+        self.assertIn("全部沿用原判讀", html)
+        self.assertNotIn("最高 Macro-F1", html)
+
+    @unittest.skipUnless(all(find_spec(p) for p in ("pandas", "matplotlib", "sklearn")),
+                         "需完整評測套件")
+    @patch.dict(os.environ, MOCK_ASR="0", MOCK_TEXT="0", MOCK_FUSION="0", EMOTION2VEC_ENABLED="1")
+    def test_cli_sweep_roundtrip_and_fully_failed_rerun(self):
+        out = self.root / "eval/results"
+        case, output = sample("private-1.wav")
+        other, failed = sample("private-2.wav", failed=True)
+        for row in (case, other):
+            (self.root / row["filename"]).touch()
+        for predictions, status in (([output, failed], "ok"), ([failed, failed], "unavailable")):
+            with (patch("eval.run_eval.load_cases", return_value=[case, other]),
+                  patch("src.pipeline.analyze", side_effect=predictions) as analyze,
+                  patch("sys.argv", ["run_eval", "--audio-dir", str(self.root), "--output", str(out)]),
+                  redirect_stdout(io.StringIO())):
+                main()
+            self.assertEqual(analyze.call_count, 2)
+            report = dashboard_data(self.root)
+            self.assertEqual(report["sweep"]["status"], status)
+            self.assertNotIn("private", (out / "weight_sweep.csv").read_text(encoding="utf-8-sig"))
+            self.assertEqual("weighted_verdict" in (out / "metrics.csv").read_text(encoding="utf-8-sig"),
+                             status == "ok")
 
     def test_missing_legacy_and_malformed_data(self):
         self.assertEqual(dashboard_data(self.root)["audio"]["status"], "missing")

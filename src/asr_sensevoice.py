@@ -4,9 +4,11 @@ from __future__ import annotations
 import logging
 import os
 import re
+import struct
 import subprocess
 import threading
 import time
+import wave
 from collections import Counter
 from dataclasses import dataclass
 from functools import cached_property
@@ -16,6 +18,8 @@ from .contracts import ASRResult, SPEECH_EMOTIONS
 
 SAMPLE_RATE = 16000
 MIN_SECONDS, MAX_SECONDS = 0.2, 300
+# PCM、單聲道、取樣率、每秒位元組數、幀大小、每個取樣的位元數。
+_PCM16_FMT = b"WAVEfmt " + struct.pack("<IHHIIHH", 16, 1, 1, SAMPLE_RATE, 2 * SAMPLE_RATE, 2, 16)
 TAG = re.compile(r"<\|([^|<>]+)\|>")
 LANGUAGES = {"zh", "en", "yue", "ja", "ko"}
 EVENTS = {"Speech", "BGM", "Applause", "Laughter", "Cry", "Sneeze", "Breath", "Cough"}
@@ -62,9 +66,47 @@ def get_model():
         return _model
 
 
+def _read_pcm_wav(path: Path):
+    """直接讀取符合目標格式的 PCM16 WAV，其他容器或編碼交給 FFmpeg。"""
+    if path.suffix.lower() not in (".wav", ".wave"):
+        return None
+    try:
+        with path.open("rb") as stream:
+            # wave.getsampwidth() 僅回傳整數位元組，還需排除 12 位等非標準格式。
+            header = stream.read(36)
+            if header[:4] != b"RIFF" or header[8:] != _PCM16_FMT:
+                return None
+            actual = os.fstat(stream.fileno()).st_size
+            declared = int.from_bytes(header[4:8], "little")
+            if declared in (0, 0xffffffff) or declared + 8 < actual:
+                return None
+            if declared + 8 > actual:
+                raise AudioInputError("無法解碼音檔，WAV 音訊資料不完整。")
+            stream.seek(0)
+            with wave.open(stream, "rb") as wav:
+                # 允許 data 前的中繼資料，尾端另有區塊時交給 FFmpeg 判讀。
+                length = stream.tell() + wav.getnframes() * 2
+                if length < actual:
+                    return None
+                frames = min(wav.getnframes(), SAMPLE_RATE * (MAX_SECONDS + 1))
+                raw = wav.readframes(frames)
+                if length > actual or len(raw) != frames * 2:
+                    raise AudioInputError("無法解碼音檔，WAV 音訊資料不完整。")
+    except (wave.Error, EOFError, OSError, RuntimeError):
+        return None
+
+    import numpy as np
+    # FFmpeg pcm_s16le → f32le 將 -32768 映射到 -1，32767 略小於 1。
+    return np.multiply(np.frombuffer(raw, dtype="<i2"), 1 / 32768, dtype=np.float32)
+
+
 def convert_audio(path: Path):
     """只解碼本機音檔第一條音軌。最多多讀一秒以識別超長音檔。"""
     import numpy as np
+
+    samples = _read_pcm_wav(path)
+    if samples is not None:
+        return samples
 
     command = [
         "ffmpeg", "-nostdin", "-v", "error", "-xerror",
