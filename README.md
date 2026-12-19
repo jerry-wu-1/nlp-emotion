@@ -6,6 +6,10 @@
 
 [完整安裝步驟](#install) · [四種方法怎麼比較](#compare) · [實驗方法](EXPERIMENTS.md) · [操作與排錯](TEAM.md) · [專案目錄](#folders) · [協作說明](OWNERS.md) · [操作速查](AI_START.md)
 
+**深度學習期末書面報告**　[線上閱讀 PDF](report/deep-learning-report.pdf) · [下載 Word](report/deep-learning-report.docx)
+
+報告收錄新舊架構、CH-SIMS 資料切分、三階段實驗、模型退化與研究限制。附錄列出各組成績，文末的實驗紀錄路徑指向小組本機工作區。
+
 ### 快速開始
 
 以下指令在專案根目錄執行，請先啟用已安裝對應套件的虛擬環境。Windows 也可以把 `python` 換成 `.\.venv\Scripts\python.exe`。初次使用請先看[安裝步驟](#install)。
@@ -62,7 +66,7 @@
 | [requirements/](requirements/) | 各功能需要安裝的 Python 套件清單 |
 | [data/](data/) | 測試台詞、預期答案與錄音說明 |
 | [eval/](eval/) | 批次評測、計算分數與產生混淆矩陣 |
-| [report/](report/) | 實驗紀錄、文字評測結果與介面截圖 |
+| [report/](report/) | 深度學習書面報告、實驗紀錄、文字評測結果與介面截圖 |
 | [tests/](tests/) | 自動化測試，檢查模型輸出、判讀規則與介面 |
 
 ### 程式與實作
