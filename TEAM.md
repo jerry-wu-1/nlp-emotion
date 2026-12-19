@@ -1,6 +1,8 @@
 # 組員操作手冊
 
-**只要錄音或準備報告，可以直接用手機打開連結。** 想試網頁就做第 1、2 節。要跑實驗再選第 3 或 4 節，已經裝好完整環境的同學直接看[實驗架構與實作步驟](EXPERIMENTS.md)。
+**要看深度學習版**，先做第 1 節，再到[第 4 節](#full)安裝完整環境並預載模型。只試介面可做第 2 節，文字實驗看第 3 節。
+
+下表保留原 NLP 專題的分工、錄音單與講稿。試用 F、I、L19 只需一段有權使用的短錄音，無須準備 40 段錄音。
 
 | 我負責 | 先看這裡 | 最後要交什麼 |
 |---|---|---|
@@ -13,7 +15,7 @@
 
 ## 1　取得程式
 
-接受 GitHub 私庫邀請，使用受邀帳號登入。只想執行可以選 **Code → Download ZIP**，完整解壓縮後開啟含 `app.py` 的資料夾。要共同編輯建議用 Git。第一次在想存放專題的位置開終端機，執行以下兩行。
+公開儲存庫預設提供 `main` 深度學習版。只想執行可以選 **Code → Download ZIP**，完整解壓縮後開啟含 `app.py` 的資料夾。要共同編輯建議用 Git。第一次在想存放專題的位置開終端機，執行以下兩行。
 
 ```sh
 git clone https://github.com/jerry-wu-1/nlp-emotion.git
@@ -81,9 +83,11 @@ python -m pip install --upgrade pip
 
 打開 [本機網頁](http://127.0.0.1:7860)。右上角應只列出「模擬資料 · 語音」。切到「文字分類實驗」，分別測「今天考試過了，好開心！」和「太棒了，今天又要重做整份報告。」觀察正中負分數、實際送入模型的文字和模型名稱。[看實測畫面](report/screenshots/text.png)
 
+<a name="full"></a>
+
 ## 4　啟動完整系統
 
-這一步適合要測麥克風、上傳音檔或跑 40 段評測的組員。先確認 `ffmpeg -version` 可執行。若尚未安裝，Windows 可執行 `winget install --id Gyan.FFmpeg --exact --source winget` 後重開終端機。macOS 已有 Homebrew 可用 `brew install ffmpeg`。第一次下載模型需連網並保留數 GB 空間。
+若要比較原版規則、F、I、L19，請使用完整模式。先確認 `ffmpeg -version` 可執行。若尚未安裝，Windows 可執行 `winget install --id Gyan.FFmpeg --exact --source winget` 後重開終端機。macOS 已有 Homebrew 可用 `brew install ffmpeg`。第一次下載模型需連網並保留數 GB 空間。
 
 **選擇 PyTorch**　已安裝並測過 GPU 的電腦直接跳到「安裝其餘套件」。同學用一般 Windows 或 Linux x86-64 電腦只需 CPU 時，可先執行下列一行。macOS 跳過這行。
 
@@ -100,13 +104,14 @@ python -m pip install --upgrade pip
 .\.venv\Scripts\python.exe -m pip check
 .\.venv\Scripts\python.exe scripts/check_env.py
 .\.venv\Scripts\python.exe scripts/download_models.py
-.\.venv\Scripts\python.exe app.py
+.\.venv\Scripts\python.exe scripts/download_models.py --emotion-only
+.\.venv\Scripts\python.exe app.py --offline
 ```
 
-1. 應看到「基礎環境檢查通過」和語音、文字模型已載入。這裡預載語音模型、VAD 和目前選用的一個文字模型，跑兩種文字模型請用第 3 節。
-2. 進入[本機網頁](http://127.0.0.1:7860)，確認右上角是 **實際模型**。在「語音與文字」上傳短 WAV 或 MP3，也可切換麥克風、允許存取、錄一句話並停止。按「開始分析」。
-3. 展開「查看原始標籤與執行細節」。對照逐字稿、語氣、正中負分數、規則編號、模型名稱及各階段耗時。[看實測畫面](report/screenshots/audio.png)
-4. 還沒收到組員錄音，可以先下載 [SenseVoice 官方中文音檔](https://huggingface.co/FunAudioLLM/SenseVoiceSmall/blob/main/example/zh.mp3) 測試。正式評測依[錄音實驗步驟](EXPERIMENTS.md#audio)執行。
+1. 第一個下載指令預載 SenseVoiceSmall、FSMN-VAD 和 XLM-RoBERTa。第二個下載指令預載 emotion2vec+ base。快取完成後，下次只需最後一行。
+2. 進入[本機網頁](http://127.0.0.1:7860)，確認右上角是「實際模型」。在「語音與文字」上傳 30 秒內的清楚短句，按「開始分析」。
+3. 在「聲文關係比較」確認有原版規則、F、I、L19 四欄。展開「輸入分數與模型設定」核對分數，再到「原始標籤與執行細節」查看原始輸出及耗時。手動加權只會改變上方判讀。
+4. [四種方法的差異](README.md#compare)與[原 NLP 錄音實驗](EXPERIMENTS.md#audio)分開說明。`--demo` 與 `--text-only` 無法產生三個融合模型的結果。
 
 ## 5　遇到問題先看這裡
 
@@ -114,9 +119,11 @@ python -m pip install --upgrade pip
 |---|---|
 | 找不到 `app.py` 或 `requirements/app.txt` | 確認終端機在專案根目錄。Windows 執行 `Get-ChildItem` 應同時看到 `app.py`、`src` 和 `requirements` |
 | 找不到 `py -3.12` 或 `.venv` | Windows 用 `py -0p` 查看有沒有 Python 3.12，再回第 1 節建立環境 |
-| 私庫顯示 404 或 clone 失敗 | 確認已接受邀請、GitHub 使用受邀帳號、網址為 `jerry-wu-1/nlp-emotion` |
+| 畫面和深度學習版不同 | 確認使用 `main`，從專案根目錄執行 `.\.venv\Scripts\python.exe app.py --offline`，不要切回 `v1.0-nlp` |
+| 啟動時找不到本機模型 | 確認兩次預載都成功，再檢查 [模型路徑設定](README.md#models) |
+| 只有規則，缺少 F、I、L19 | 使用 30 秒內有清楚人聲的錄音，檢查 `EMOTION2VEC_ENABLED=1`、`EMOTION2VEC_MODEL=base`、`TEXT_MODEL=xlmr` 和 `TEXT_SCRIPT=cn` |
 | `ModuleNotFoundError` | 確認 pip 與執行程式都使用本專案的 `.venv`，重跑所選模式的安裝指令 |
 | 下載模型中斷 | 確認網路、磁碟空間與終端機第一個錯誤，重試同一指令。只想彩排可先用示範版 |
-| 畫面仍寫「模擬資料」 | 按 Ctrl+C，按實驗手冊清除模擬開關，再執行 `app.py`，不要加 `--demo` |
+| 畫面仍寫「模擬資料」 | 按 Ctrl+C，確認已預載模型，再執行 `.\.venv\Scripts\python.exe app.py --offline` |
 | 沒有麥克風或權限被拒 | 先改用檔案上傳。單檔最多 30 MB，解碼後為 0.2～300 秒 |
 | 想重跑或交結果 | 先備份本次輸出。新一輪會寫到同名檔案。請交實驗設定、摘要和誤判例，錄音與憑證留在授權範圍內 |

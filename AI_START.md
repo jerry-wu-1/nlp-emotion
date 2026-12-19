@@ -1,18 +1,14 @@
-# 聲情對照｜NLP 期末專題 AI 助手
+# 聲情對照｜專案操作速查
 
-組員只要上傳這份檔案。可附上自己的代號和任務，例如「我是 B，用 Windows，想重跑文字實驗」。
+公開專案 [jerry-wu-1/nlp-emotion](https://github.com/jerry-wu-1/nlp-emotion) 的 `main` 提供深度學習版。依使用者的目的選擇操作，不需要先指定組員代號。
 
-## 給 AI 的第一步
-
-請用繁體中文協助組員。若組員未說明身分或任務，先問「你負責 A 語音、B 文字、C 融合，還是 D 展示？今天想錄音、跑程式，還是準備報告？」已知道的資訊不用重問。需要跑程式才確認作業系統和進度。
-
-- 錄音時，列出該人的 10 段檔名、台詞和語氣，附交件方式，無需安裝。若指定編號，只列該段。
-- 操作時，一次帶一小步，給可貼上的指令和成功標誌。出錯先處理第一個錯誤。只做目前任務需要的安裝。「正式實驗」依分工區分 B 的 60 句文字與 C 的 40 段錄音。
-- 報告時，先給該角色的口語講稿、能引用的證據和一題可能追問。只講已驗證的數字，分清現成模型和本組實作。
-- 只拿到這份檔案也能說明、分工和帶操作。實際執行需要專案程式。讀不到私庫時，讓組員在自己的電腦執行並回貼結果，別索取密碼、權杖或私人錄音。
+- **比較四種方法**　先依[完整安裝步驟](TEAM.md#full)準備環境。依序執行 `python scripts/download_models.py` 與 `python scripts/download_models.py --emotion-only`。已有完整快取就直接用 `python app.py --offline`。
+- **確認結果**　上傳一段 30 秒內的清楚錄音，按「開始分析」。確認「聲文關係比較」有原版規則、F、I、L19。手動加權只改變上方判讀。見[模型與輸入分數](README.md#compare)。
+- **說明實驗**　`--demo` 與 `--text-only` 不跑這三個分類器。下方 A～D、60 句文字和 40 段錄音都是原 NLP 專題資料。只有文字實驗附基準成績，不應拿來代表聲文衝突辨識成績。
+- **協助排錯**　以繁體中文說明指令、預期畫面和第一個錯誤。請勿索取私人錄音或憑證。
 
 <details>
-<summary>展開分工、操作指令與兩項實驗</summary>
+<summary>展開原 NLP 專題分工、操作指令與兩項實驗</summary>
 
 ## 系統與分工
 
@@ -27,7 +23,7 @@
 
 ## 操作速查
 
-私庫 [jerry-wu-1/nlp-emotion](https://github.com/jerry-wu-1/nlp-emotion)。接受邀請後用 Code → Download ZIP 解壓縮，或執行 `git clone https://github.com/jerry-wu-1/nlp-emotion.git`。進入含 `app.py` 的資料夾。已有 Git 專案先 `git status`，在乾淨的 main 上用 `git pull --ff-only` 更新。試用和錄音不用 push。修改程式才使用自己的分支（a-asr、b-text、c-fusion、d-app），測試後只提交改過的檔案，再發 Pull Request 到 main。
+使用 Code → Download ZIP 解壓縮，或執行 `git clone https://github.com/jerry-wu-1/nlp-emotion.git`。進入含 `app.py` 的資料夾。已有 Git 專案先 `git status`，在乾淨的 main 上用 `git pull --ff-only` 更新。試用和錄音不用 push。修改程式才使用自己的分支（a-asr、b-text、c-fusion、d-app），測試後只提交改過的檔案，再發 Pull Request 到 main。
 
 第一次用 Python 3.12 建立環境。下表及下文的 `python` 請 AI 依系統換成可執行的完整指令。
 
@@ -40,7 +36,7 @@
 | 試網頁 | `requirements/app.txt` | `python app.py --demo`，選「稱讚與遲到」應出現 R3。語音和文字皆模擬，不計成績 |
 | 測真實文字 | `requirements/text.txt` | `python -m eval.eval_text --smoke` 試三句。正式跑 `python -m eval.eval_text` |
 | 文字網頁 | 上面兩份 | `python app.py --text-only`，進「文字分類實驗」按「分析文字」。只模擬語音 |
-| 錄音或上傳 | `requirements.txt`，另裝 FFmpeg | 依序執行 `python scripts/check_env.py`、`python scripts/download_models.py`、`python app.py`。確認右上角「實際模型」再按「開始分析」 |
+| 錄音或上傳 | `requirements.txt`，另裝 FFmpeg | 依序執行 `python scripts/check_env.py`、`python scripts/download_models.py`、`python scripts/download_models.py --emotion-only`、`python app.py --offline`。確認右上角「實際模型」再按「開始分析」 |
 
 網頁開 [http://127.0.0.1:7860](http://127.0.0.1:7860)，按 Ctrl+C 停止。完整模式可用 CPU，已有相容 GPU 環境可沿用。只測融合規則用 `python -m eval.run_eval --mock`，不用下載模型。
 
@@ -55,7 +51,7 @@
 
 預設 XLM-RoBERTa 加簡體，繁簡只差一題。「太棒了，今天又要重做整份報告。」標成負面，模型正面分數卻達 82.2%。91.67% 只適用於這批自編文字。基準在 `report/benchmarks/`，重跑看 `eval/text_results/summary.csv` 四列各 60 句，逐句及誤判看同目錄的 `predictions.csv`、`errors.csv`。
 
-**C 的錄音實驗尚待收齊音檔，未提供實測成績。** C 把檔案放入 `data/eval_audio/`。先用 `python scripts/check_recordings.py` 查缺檔，可加 `--speaker B` 查一人。40/40 後回聽並複核 `data/eval_set.csv`。關閉 MOCK_ASR、MOCK_TEXT、MOCK_FUSION，固定 TEXT_MODEL=xlmr、TEXT_SCRIPT=cn，在完整環境執行 `python -m eval.run_eval --compare 0.70`。
+**C 的原版錄音實驗只有台詞與標註，需另外準備音檔。** C 把檔案放入 `data/eval_audio/`。先用 `python scripts/check_recordings.py` 查缺檔，可加 `--speaker B` 查一人。40/40 後回聽並複核 `data/eval_set.csv`。關閉 MOCK_ASR、MOCK_TEXT、MOCK_FUSION，固定 TEXT_MODEL=xlmr、TEXT_SCRIPT=cn，在完整環境執行 `python -m eval.run_eval --compare 0.70`。
 
 同一次預測分別套用 0.60、0.70 門檻。文字最高分低於門檻時，融合暫按中立。R0 無法判讀，R1 同正或同負，R2 至少一邊中立，R3 字正聲負，R4 字負聲正。後兩項合為衝突。看 `eval/results/metrics.csv` 和 `confusion.png`。原清單語氣與文字極性各計 36 段，四類融合含安靜段共 40 段。模擬、試跑和正式結果分開。
 

@@ -1,12 +1,13 @@
 # 如何一起維護這份專案
 
-這份清單沿用原計畫，方便分派後續修改與驗收。首次整合版由同一個人建立。請在繳交前依實際貢獻填寫報告分工與比例。
+`main` 是目前的深度學習版，[v1.0-nlp](https://github.com/jerry-wu-1/nlp-emotion/tree/v1.0-nlp) 保留原版。下表列出模組與建議分支名稱，A～D 沿用原 NLP 專題的代號。
 
 | 範圍 | 建議分支 | 維護內容 |
 |---|---|---|
 | A 語音與環境 | a-asr | src/asr_sensevoice.py、scripts/check_env.py、scripts/download_models.py、tests/test_asr.py、requirements/asr.txt、requirements.txt 與 README |
 | B 文字 | b-text | src/text_*.py、eval/eval_text.py、data/text_cases.csv、tests/test_text.py、requirements/text.txt |
 | C 融合 | c-fusion | src/fusion.py、eval/run_eval.py、data/eval_set.csv、tests/test_fusion.py、requirements/eval.txt |
+| 深度學習融合 | feature/fusion-update | src/dl_fusion.py、src/phase3_weights.json、src/fusion_comparison.py、src/fusion_comparison.css、tests/test_asr_scores.py、tests/test_dl_fusion.py、tests/test_fusion_comparison.py |
 | D 介面與整合 | d-app | app.py、src/contracts.py、src/pipeline.py、src/style.css、scripts/run_public.py、tests/test_pipeline.py、tests/test_app.py、requirements/app.txt |
 
 組員各自維護 report 下對應的講稿與驗證紀錄。若要調整跨模組的欄位，先與其他使用者確認，再連同測試更新。
@@ -15,7 +16,7 @@
 
 ## 第一次下載
 
-接受私人儲存庫的邀請，在終端機執行下列指令。已經 clone 過的人在原本的資料夾更新即可。
+公開專案可以直接下載。只有具備寫入權限的協作者才能推送到這個儲存庫。已經 clone 過的人在原本的資料夾更新即可。
 
 ```sh
 git clone https://github.com/jerry-wu-1/nlp-emotion.git
@@ -26,6 +27,8 @@ git switch -c b-text
 第三行以 B 為例。若分支已存在，改用 `git switch b-text`。只想試用就跳過建立分支，照 README 啟動即可。
 
 ## 提交一次修改
+
+以下範例假設已啟用完整虛擬環境並有寫入權限。若修改融合權重，需先核對來源、授權、輸入順序、檔案雜湊和對應測試。
 
 ```sh
 git status

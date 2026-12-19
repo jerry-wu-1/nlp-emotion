@@ -1,5 +1,7 @@
 # A　語音辨識與部署
 
+> 原 NLP 版的語音模組與實測紀錄。深度學習版另擷取標籤選出前的分數，詳見[四種方法比較](../README.md#compare)。
+
 ## 上台說明
 
 使用者提供錄音後，FFmpeg 先把第一條音軌轉成每秒 16,000 個取樣點的單聲道波形。系統接受 0.2 至 300 秒的音檔，避免極短輸入及長時間占用主機。FunASR 以 FSMN-VAD 找出有人說話的區間，單段長度上限為 30 秒。SenseVoiceSmall 接著輸出逐字稿、語言、情緒和聲音事件。
@@ -20,7 +22,7 @@
 
 正式網頁會在最終判讀與文字分數中間顯示「語音模型 · SenseVoiceSmall」資訊卡。它直接讀取原始輸出中的 `<|HAPPY|>`、`<|NEUTRAL|>` 等標籤，列出每種情緒的出現次數，並說明本組採用的「非中立優先、次數最多、同票先出現」彙整規則；若是模擬模式，卡片會另行標示。音訊事件也會列出，但不參與情緒投票。
 
-這些標籤是從音訊模型產生的結果，**不是**依逐字稿字面情緒判斷。FunASR 在此使用的 `generate()` 輸出只有可解析的情緒類別標籤，沒有足以直接顯示的各類情緒信心百分比。標籤次數不是概率，網頁現有的百分比專屬 XLM-RoBERTa 文字模型。要做真正的語音情緒機率圖，需要另外驗證可輸出分數的模型介面和校準方式，不能把某個標籤的票數假裝成「生氣 87%」。
+FunASR 的 `generate()` 直接提供情緒標籤。標籤次數無法當成情緒機率。深度學習版另外讀取 SenseVoiceSmall 選標籤前的分數，搭配 emotion2vec+ 與文字模型，供 F、I、L19 比較。
 
 ## CPU 實跑記錄
 
@@ -48,7 +50,8 @@
 python scripts/check_env.py
 python -m unittest tests.test_asr -v
 python scripts/download_models.py
-python app.py
+python scripts/download_models.py --emotion-only
+python app.py --offline
 ```
 
 `ASR_DEVICE` 預設為 `auto`。可用 CUDA 時會選 `cuda:0`，其他情況使用 CPU。若顯示卡記憶體不足，可先設 `ASR_DEVICE=cpu` 再重啟。若只想先下載語音模型，可使用 `python scripts/download_models.py --asr-only`。首次載入需要網路，請在展示電腦實際試跑錄音。模型快取不會隨 Git 專案轉移。已有完整本機權重時，可先把 `ASR_MODEL_DIR`、`VAD_MODEL_DIR` 分別設為 SenseVoiceSmall 和 FSMN-VAD 的模型資料夾（含 `configuration.json`、`config.yaml`、`model.pt` 等檔案），再啟動程式。
@@ -57,4 +60,4 @@ python app.py
 
 - 記錄 Python 版本、裝置、模型版本、同一音檔初次及再次推論耗時，附環境檢查和操作截圖。
 - 從 C 的評測集選出逐字稿正確但語氣誤判的錄音，並和逐字稿出錯的錄音分開討論。保留檔案代號、預期語氣、原始標籤、最後判讀與可能原因。不要用模擬資料冒充實測。
-- [SenseVoice 官方說明](https://github.com/QwenAudio/SenseVoice#usage) 提供模型呼叫範例。[授權說明](https://github.com/QwenAudio/SenseVoice#license) 分別列出程式碼和模型權重的條款。專案不附權重。
+- [SenseVoice 官方說明](https://github.com/QwenAudio/SenseVoice#usage) 提供模型呼叫範例。[授權說明](https://github.com/QwenAudio/SenseVoice#license) 分別列出程式碼和模型權重的條款。專案不附第三方基礎模型權重。已附本組訓練的 [F、I、L19 推論權重](../src/phase3_weights.json)。

@@ -1,8 +1,40 @@
 # 實驗架構與執行方法
 
-[系統架構](#system) · [文字實驗](#text) · [錄音與融合實驗](#audio) · [展示與計時](#demo) · [交付檢查](#evidence) · [環境安裝](TEAM.md)
+[深度學習版](#learned) · [原版架構](#system) · [文字實驗](#text) · [錄音與融合實驗](#audio) · [展示與計時](#demo) · [交付檢查](#evidence) · [環境安裝](TEAM.md)
 
-**先分清楚兩份資料。** 文字實驗用 60 句自編文字挑選模型和繁簡格式。錄音實驗用 40 段小組錄音檢查逐字稿、語氣和文字的判讀。兩份資料的任務、標籤與分母都不同。
+<a name="learned"></a>
+
+## 深度學習版　同一段語音如何產生四個結果
+
+```mermaid
+flowchart LR
+    wav["錄音"] --> sv["SenseVoiceSmall"]
+    wav --> ev["emotion2vec+ base"]
+    sv -->|逐字稿| nlp["XLM-RoBERTa"]
+    sv -->|語氣標籤| rule["原版規則 R0～R4"]
+    nlp -->|類別與信心門檻| rule
+    sv -->|4 個分數| x["共用 11 個分數"]
+    ev -->|4 個分數| x
+    nlp -->|3 個分數| x
+    x --> f["F 基礎 MLP"]
+    x --> mix["另算 8 個聲文乘積"]
+    mix --> i["I 雙分支 MLP"]
+    mix --> l["L19 線性分類器"]
+    rule --> view["聲文關係比較"]
+    f --> view
+    i --> view
+    l --> view
+```
+
+1. 依[完整模式](TEAM.md#full)啟動。使用 30 秒內的清楚錄音，讓兩個語音模型處理同一段聲音。
+2. 在「聲文關係比較」核對原版規則、F、I、L19。展開「輸入分數與模型設定」，可核對兩組語音各 4 個分數及文字的 3 個分數。[推論程式](src/dl_fusion.py)會保留語音中未分配給正、中、負的部分。
+3. F 直接使用這 11 個分數。I 分別處理語音和文字後再加入 8 個交互特徵。L19 用原始 11 個分數和相同 8 個交互特徵做線性分類。[選用的權重與回合](README.md#compare)在網站上固定不變。
+
+網頁呈現單次推論。`eval.run_eval --compare 0.70` 比較規則門檻，可另啟用手動加權。網頁「自動評測」顯示現有評測檔案。這些步驟無法重現 CH-SIMS 的完整訓練或計算三個分類器的整體表現。
+
+## 原 NLP 專題的兩個實驗
+
+文字實驗用 60 句自編文字挑選模型和繁簡格式。錄音實驗規劃用 40 段小組錄音檢查逐字稿、語氣和文字的判讀。以下圖表、A～D 分工與指令僅適用於這兩個實驗。
 
 ![兩組實驗的資料、比較條件與評測指標](report/experiment-design.svg)
 
@@ -12,7 +44,7 @@
 
 <a name="system"></a>
 
-## 一段錄音怎麼變成判讀結果
+## 原版規則如何判讀一段錄音
 
 ```mermaid
 flowchart TD
@@ -141,6 +173,7 @@ Windows PowerShell 直接貼上這一段。設定只影響這個終端機及它�
 $env:MOCK_ASR = "0"
 $env:MOCK_TEXT = "0"
 $env:MOCK_FUSION = "0"
+$env:EMOTION2VEC_ENABLED = "0"
 $env:TEXT_MODEL = "xlmr"
 $env:TEXT_SCRIPT = "cn"
 .\.venv\Scripts\python.exe -m eval.run_eval --compare 0.70
@@ -149,7 +182,7 @@ $env:TEXT_SCRIPT = "cn"
 macOS / Linux 可在已啟用虛擬環境的終端機執行以下一行。
 
 ```bash
-MOCK_ASR=0 MOCK_TEXT=0 MOCK_FUSION=0 TEXT_MODEL=xlmr TEXT_SCRIPT=cn python -m eval.run_eval --compare 0.70
+MOCK_ASR=0 MOCK_TEXT=0 MOCK_FUSION=0 EMOTION2VEC_ENABLED=0 TEXT_MODEL=xlmr TEXT_SCRIPT=cn python -m eval.run_eval --compare 0.70
 ```
 
 確認看到進度從 `[1/40]` 到 `[40/40]`，最後顯示「評測結果已寫入」。若只看到 happy、sad 等六個情境，表示仍在模擬模式。解碼或模型發生錯誤時先排除問題再重跑，不可把執行失敗算成靜音。
@@ -193,7 +226,7 @@ Import-Csv .\eval\results\predictions.csv |
 ## 展示與計時　D 記錄同一段音檔的第一次與後續耗時
 
 1. 先依[操作手冊](TEAM.md)預載模型。重新啟動正式版，確認「實際模型」。選同一個已獲同意的短音檔，記下長度、裝置和版本。
-2. 第一次按「開始分析」記下語音、文字、融合與總耗時。不要重開程式，再按三次，記錄三次總耗時與其中位數。第一次可能含模型初始化，分開呈現。
+2. 第一次按「開始分析」記下語音辨識、文字、emotion2vec+、規則融合、融合模型與總耗時。不要重開程式，再按三次，記錄三次總耗時與其中位數。第一次可能含模型初始化，分開呈現。
 3. 展開執行細節截圖。介面毫秒數為程式內處理時間，未含瀏覽器上傳時間。若某項為 0 ms，可能是四捨五入。
 4. 用不同語氣各說一次「謝謝你喔」，比較兩次的逐字稿、語氣、文字分數和融合提示。這項額外示範獨立記錄，不混入原定 40 段。可另用模擬版展示 R0、R3、R4，畫面上保留模擬標示。
 
